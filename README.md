@@ -42,6 +42,32 @@
 
 You can use either one alone. If you have both, [link them](#pc-and-phone-together) with a QR code.
 
+### Use ChatGPT via Codex on Windows
+
+After installing OpenUltron, quit it from the tray. In PowerShell, run these
+commands from the project folder.
+
+```powershell
+npm install -g @openai/codex
+& ".\Start Ultron.cmd" --codex
+```
+
+Choose **Sign in with ChatGPT** in the browser if prompted. An account with
+Codex access is required and plan limits apply. Codex manages the sign-in.
+Ultron saves the provider selection without copying a token. This shortcut
+replaces the active model and custom endpoint settings. Use
+`Start Ultron.cmd --setup` to switch back or `codex logout` to sign out of
+the shared CLI session.
+
+This option sends the chat history to Codex for text replies. Each turn
+uses a new ephemeral, read-only CLI session and displays the completed
+answer at once. It does not sync ChatGPT history or give Codex Ultron's
+desktop tools. Vision and other integrations keep their own settings.
+If Codex fails, Ultron can try the configured local Ollama model.
+When Codex is selected, Pilot uses the local Ollama model for desktop actions.
+Run `python scripts/benchmark_desktop.py` with Ultron closed in the desktop
+environment to measure local HTTP overhead and window discovery.
+
 ---
 
 ## What you can say

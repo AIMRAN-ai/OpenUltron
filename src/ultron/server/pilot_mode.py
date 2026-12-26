@@ -253,6 +253,11 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
 
     from ultron.server import ultron_brain as b
 
+    if b.codex_cli.selected():
+        # Codex text chat has no desktop tools or HTTP endpoint.
+        _status(f"Using local {b.LOCAL_MODEL} for Pilot")
+        yield from b._local_stream(messages)
+        return
     url, headers, model = b._endpoint(b.BRAIN_MODEL)
     body: dict[str, Any] = {
         "model": model,
@@ -269,7 +274,9 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
     for i, req in enumerate(tries):
         last, began = i == len(tries) - 1, False
         try:
-            for piece in _post(httpx, url, req, headers, None if last else FIRST_S):
+            for piece in _post(
+                b._chat_client(), url, req, headers, None if last else FIRST_S
+            ):
                 began = True
                 yield piece
             return
@@ -310,12 +317,14 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
 
 
 def _post(  # noqa: ANN001
-    httpx, url: str, body: dict[str, Any], headers: dict[str, str], first: float | None
+    client, url: str, body: dict[str, Any], headers: dict[str, str], first: float | None
 ):
     """The reply's text as it streams; TimeoutError if none came in `first` seconds
     (OmniRoute's keepalives hide a silent model from the read timeout)."""
+    import httpx
+
     began, waiting = time.time(), first is not None
-    with httpx.stream(
+    with client.stream(
         "POST", url, json=body, headers=headers, timeout=httpx.Timeout(60, read=20)
     ) as r:
         r.raise_for_status()  # before any text, so a fallback never repeats a line

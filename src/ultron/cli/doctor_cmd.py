@@ -375,6 +375,8 @@ def _check_cloud_brain(*, probe_remote: bool = False) -> CheckResult:
         # "Start Ultron.cmd" loads cloud-keys.env; a plain shell has not.
         env = {**_load_keys(), **{k: v for k, v in os.environ.items() if v}}
         name = env.get("ULTRON_PROVIDER", "").strip().lower()
+        if name == "codex":
+            return _codex_check("Cloud brain")
         if name in ultron_brain.PROVIDERS:
             _, key_name, model = ultron_brain.PROVIDERS[name]
             if not env.get(key_name, "").strip():
@@ -440,6 +442,13 @@ def _keys_env() -> Dict[str, str]:
     return merged
 
 
+def _codex_check(label: str) -> CheckResult:
+    from ultron import codex_cli
+
+    error = codex_cli.status()
+    return CheckResult(label, "warn" if error else "ok", error or "ChatGPT via Codex")
+
+
 def _check_provider_keys() -> CheckResult:
     """Is the configured cloud provider usable (provider known, key present)?"""
     from ultron.server.ultron_brain import PROVIDERS
@@ -454,6 +463,8 @@ def _check_provider_keys() -> CheckResult:
             "Not set (local-only / OmniRoute auto)",
             fix=None,
         )
+    if provider == "codex":
+        return _codex_check("Cloud provider")
     if provider not in PROVIDERS:
         known = ", ".join(sorted(PROVIDERS))
         return CheckResult(

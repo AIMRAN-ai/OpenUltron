@@ -9,6 +9,7 @@ it. Credentials come from GMAIL_ADDRESS / GMAIL_APP_PASSWORD (loaded from
 
 from __future__ import annotations
 
+import atexit
 import email
 import imaplib
 import json
@@ -31,7 +32,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ultron import languages
+from ultron import codex_cli, languages
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
 from ultron.first_run import has_model, ollama_host, ollama_models
 from ultron.server.cloud_router import _int_env
@@ -93,6 +94,8 @@ def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return "codex://cli", {}, "Codex default"
     if name not in PROVIDERS:
         key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -852,10 +855,51 @@ def _check_local(r: httpx.Response) -> None:
         ) from exc
 
 
+_CLIENT_LOCK = threading.Lock()
+_CLIENT: httpx.Client | None = None
+
+
+def _omit_cookies(request: httpx.Request) -> None:
+    # Keep each request independent even if providers set cookies.
+    request.headers.pop("cookie", None)
+
+
+def _chat_client() -> httpx.Client:
+    """Reuse connections across desktop turns. Auth stays on individual requests."""
+    global _CLIENT
+    with _CLIENT_LOCK:
+        if _CLIENT is None:
+            _CLIENT = httpx.Client(
+                limits=httpx.Limits(
+                    max_connections=64,
+                    max_keepalive_connections=12,
+                    keepalive_expiry=30,
+                ),
+                event_hooks={"request": [_omit_cookies]},
+            )
+            atexit.register(_CLIENT.close)
+        return _CLIENT
+
+
+def _finish_buffered(response: httpx.Response, lines: Any) -> None:
+    """Release a complete response for reuse without waiting past a done marker.
+
+    HTTPX only releases the socket after its iterator reaches EOF. Never wait
+    for another network read on a chunked stream or a partial response.
+    """
+    if (
+        isinstance(response, httpx.Response)
+        and response.headers.get("content-length") == str(response.num_bytes_downloaded)
+        and "transfer-encoding" not in response.headers
+    ):
+        for _ in lines:
+            pass
+
+
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     t = time.time()
     try:
-        r = httpx.post(
+        r = _chat_client().post(
             f"{LOCAL_URL}/api/chat",
             json=_local_payload(messages, stream=False),
             timeout=httpx.Timeout(120, connect=2.0),
@@ -873,14 +917,15 @@ def _local_stream(messages: list[dict[str, Any]]):
     content, t = "", time.time()
     marked = False
     try:
-        with httpx.stream(
+        with _chat_client().stream(
             "POST",
             f"{LOCAL_URL}/api/chat",
             json=_local_payload(messages, stream=True),
             timeout=httpx.Timeout(120, connect=2.0, read=60),
         ) as r:
             _check_local(r)
-            for line in r.iter_lines():
+            lines = r.iter_lines()
+            for line in lines:
                 if not line.strip():
                     continue
                 try:
@@ -897,6 +942,7 @@ def _local_stream(messages: list[dict[str, Any]]):
                     content += delta
                     yield delta
                 if chunk.get("done"):
+                    _finish_buffered(r, lines)
                     break
     except httpx.ReadTimeout as exc:
         if marked:  # part of the answer is out already
@@ -910,6 +956,14 @@ def _local_stream(messages: list[dict[str, Any]]):
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     global _OMNIROUTE_DOWN_UNTIL
+    if codex_cli.selected():
+        try:
+            reply = codex_cli.answer(_unsigned(messages))
+        except RuntimeError as exc:
+            _say_route("local", str(exc))
+            return _local(messages)
+        _say_route("cloud")
+        return reply
     url, headers, model = _endpoint(CLOUD_MODEL)
     if _skip_dead_omniroute(url, headers):
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
@@ -925,7 +979,7 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
         body["tools"] = _tools()
     try:
         t = time.time()
-        r = httpx.post(
+        r = _chat_client().post(
             url, json=body, headers=headers, timeout=httpx.Timeout(60, connect=2.0)
         )
         r.raise_for_status()
@@ -990,6 +1044,8 @@ def _provider_label() -> str:
     is spoken and then copied into a public issue: a base with a login or a `?key=`
     in it would be read out, and the name is what tells the user which key to check."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return "ChatGPT via Codex"
     if not name or name not in PROVIDERS:
         return "OmniRoute"
     if name == "custom":
@@ -1048,6 +1104,17 @@ def _chat_stream(  # -> Generator[str, None, dict]
     A busy provider is asked again, after each of `waits` seconds, only when neither
     answers: silence is worse than a backup model."""
     global _OMNIROUTE_DOWN_UNTIL
+    if codex_cli.selected():
+        try:
+            reply = codex_cli.answer(_unsigned(messages))
+        except RuntimeError as exc:
+            if local_down:
+                raise
+            _say_route("local", str(exc))
+            return (yield from _local_stream(messages))
+        _say_route("cloud")
+        yield reply["content"]
+        return reply
     url, headers, model_id = _endpoint(model)
     if _skip_dead_omniroute(url, headers):
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
@@ -1071,7 +1138,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
             body.pop("temperature")
     content, calls, t = "", {}, time.time()
     try:
-        with httpx.stream(
+        with _chat_client().stream(
             "POST",
             url,
             json=body,
@@ -1087,11 +1154,13 @@ def _chat_stream(  # -> Generator[str, None, dict]
                 raise
             if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
                 _OMNIROUTE_DOWN_UNTIL = 0.0
-            for line in r.iter_lines():
+            lines = r.iter_lines()
+            for line in lines:
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
+                    _finish_buffered(r, lines)
                     break
                 chunk = json.loads(data)
                 if chunk.get("model") == "keepalive":  # OmniRoute's wait-ping
@@ -2702,7 +2771,9 @@ def ultron_diagnostics(request: Request) -> dict[str, Any]:
         or "omniroute",
         "cloud_url": url,
         "cloud_model": model,
-        "cloud_auth_set": bool(auth) and auth != "Bearer",
+        "cloud_auth_set": codex_cli.connected()
+        if codex_cli.selected()
+        else bool(auth) and auth != "Bearer",
         "local_url": LOCAL_URL,
         "local_model": LOCAL_MODEL,
         "vision_model": os.environ.get("ULTRON_VISION_MODEL", "").strip() or None,
@@ -2917,7 +2988,7 @@ def route_state() -> dict[str, Any]:
     direct = _uses_direct_cloud_router_for_brain()
     return {
         "direct": direct,
-        "routed": None if direct else _omniroute_models(),
+        "routed": None if direct or codex_cli.selected() else _omniroute_models(),
         "local": ollama_models(LOCAL_URL),
     }
 
@@ -2964,6 +3035,8 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
 def _provider_name() -> str:
     """The provider ULTRON_PROVIDER names, spelled the way the user sees it."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return "ChatGPT via Codex"
     return name.capitalize() if name in PROVIDERS else "custom provider"
 
 
@@ -2977,6 +3050,8 @@ def _uses_direct_cloud_router_for_brain() -> bool:
     that is the key _endpoint sends.
     """
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return codex_cli.connected()
     if name not in PROVIDERS:
         return False
     key_name = PROVIDERS[name][1]
