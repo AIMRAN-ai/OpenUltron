@@ -31,7 +31,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ultron import languages
+from ultron import codex_cli, languages
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
 from ultron.first_run import has_model, ollama_host, ollama_models
 from ultron.server.cloud_router import _int_env
@@ -93,6 +93,8 @@ def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return "codex://cli", {}, "Codex default"
     if name not in PROVIDERS:
         key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -910,6 +912,14 @@ def _local_stream(messages: list[dict[str, Any]]):
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     global _OMNIROUTE_DOWN_UNTIL
+    if codex_cli.selected():
+        try:
+            reply = codex_cli.answer(_unsigned(messages))
+        except RuntimeError as exc:
+            _say_route("local", str(exc))
+            return _local(messages)
+        _say_route("cloud")
+        return reply
     url, headers, model = _endpoint(CLOUD_MODEL)
     if _skip_dead_omniroute(url, headers):
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
@@ -990,6 +1000,8 @@ def _provider_label() -> str:
     is spoken and then copied into a public issue: a base with a login or a `?key=`
     in it would be read out, and the name is what tells the user which key to check."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return "ChatGPT via Codex"
     if not name or name not in PROVIDERS:
         return "OmniRoute"
     if name == "custom":
@@ -1048,6 +1060,17 @@ def _chat_stream(  # -> Generator[str, None, dict]
     A busy provider is asked again, after each of `waits` seconds, only when neither
     answers: silence is worse than a backup model."""
     global _OMNIROUTE_DOWN_UNTIL
+    if codex_cli.selected():
+        try:
+            reply = codex_cli.answer(_unsigned(messages))
+        except RuntimeError as exc:
+            if local_down:
+                raise
+            _say_route("local", str(exc))
+            return (yield from _local_stream(messages))
+        _say_route("cloud")
+        yield reply["content"]
+        return reply
     url, headers, model_id = _endpoint(model)
     if _skip_dead_omniroute(url, headers):
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
@@ -2702,7 +2725,9 @@ def ultron_diagnostics(request: Request) -> dict[str, Any]:
         or "omniroute",
         "cloud_url": url,
         "cloud_model": model,
-        "cloud_auth_set": bool(auth) and auth != "Bearer",
+        "cloud_auth_set": not codex_cli.status()
+        if codex_cli.selected()
+        else bool(auth) and auth != "Bearer",
         "local_url": LOCAL_URL,
         "local_model": LOCAL_MODEL,
         "vision_model": os.environ.get("ULTRON_VISION_MODEL", "").strip() or None,
@@ -2917,7 +2942,7 @@ def route_state() -> dict[str, Any]:
     direct = _uses_direct_cloud_router_for_brain()
     return {
         "direct": direct,
-        "routed": None if direct else _omniroute_models(),
+        "routed": None if direct or codex_cli.selected() else _omniroute_models(),
         "local": ollama_models(LOCAL_URL),
     }
 
@@ -2964,6 +2989,8 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
 def _provider_name() -> str:
     """The provider ULTRON_PROVIDER names, spelled the way the user sees it."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return "ChatGPT via Codex"
     return name.capitalize() if name in PROVIDERS else "custom provider"
 
 
@@ -2977,6 +3004,8 @@ def _uses_direct_cloud_router_for_brain() -> bool:
     that is the key _endpoint sends.
     """
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "codex":
+        return not codex_cli.status()
     if name not in PROVIDERS:
         return False
     key_name = PROVIDERS[name][1]

@@ -30,7 +30,7 @@ from pathlib import Path
 
 import httpx
 
-from ultron import first_run
+from ultron import codex_cli, first_run
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -133,6 +133,9 @@ def say(text: str = "") -> None:
 def check_ai(keys: dict[str, str]) -> list[Check]:
     """Is there an AI to answer with?"""
     provider = keys.get("ULTRON_PROVIDER", "").strip().lower()
+    if provider == "codex":
+        error = codex_cli.status()
+        return [Check(not error, error or "AI: ChatGPT via Codex")]
     table = first_run.providers()
     setup = f"run: {first_run.SETUP_HINT}"
     if provider:
@@ -658,6 +661,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--setup", action="store_true", help="ask the setup questions again"
     )
+    ap.add_argument(
+        "--codex", action="store_true", help="connect ChatGPT for text chat"
+    )
     ap.add_argument("--no-start", action="store_true", help="setup and checks only")
     ap.add_argument(
         "--shortcut",
@@ -672,10 +678,34 @@ def main(argv: list[str] | None = None) -> int:
         return create_shortcuts()
     interactive = sys.stdin is not None and sys.stdin.isatty()
     try:
-        first_run.ensure(force=args.setup, interactive=interactive, say=say)
+        if args.codex:
+            say(
+                "Connecting ChatGPT via Codex. Finish sign-in in your browser."
+            )
+            codex_cli.connect()
+            values = first_run.read_keys()
+            values.update(
+                ULTRON_PROVIDER="codex", ULTRON_API_BASE="", ULTRON_BRAIN_MODEL=""
+            )
+            first_run.write_keys(values)
+            say("Saved. If Ultron is running, quit it from the tray and reopen it.")
+        else:
+            first_run.ensure(force=args.setup, interactive=interactive, say=say)
+    except RuntimeError as exc:
+        say(f"[X] {exc}")
+        return 1
     except OSError as e:
         say(f"[X] Couldn't write the settings file: {e}")
         return 1
+
+    if (
+        not (args.setup or args.codex or args.no_start)
+        and desktop_processes()
+        and server_up()
+    ):
+        say("Ultron is already running: opening its window.")
+        start_app()
+        return 0
 
     keys = first_run.read_keys()
     say("")

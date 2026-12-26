@@ -69,6 +69,7 @@ CHOICES: tuple[Choice, ...] = (
     Choice("Another OpenAI-compatible service (Groq, Mistral, LM Studio...)", "custom"),
     Choice("OmniRoute: a local router across free models", omniroute=True),
     Choice("Local only: Ollama on this PC, no cloud"),
+    Choice("ChatGPT via Codex CLI (text chat, no API key)", "codex"),
 )
 
 # What the file holds, in order: (key, question, secret). The provider block is
@@ -410,6 +411,17 @@ def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
             _omniroute(say)
         else:
             say("Ultron will think with a model in Ollama only: chosen next.")
+        return choice
+    if choice.provider == "codex":
+        from ultron import codex_cli
+
+        say("Use your ChatGPT account in the browser if prompted.")
+        try:
+            codex_cli.connect()
+        except RuntimeError as exc:
+            say(str(exc))
+            raise Skip from exc
+        v.update(ULTRON_PROVIDER="codex", ULTRON_API_BASE="", ULTRON_BRAIN_MODEL="")
         return choice
     base, key_name, default_model = providers()[choice.provider]
     v["ULTRON_PROVIDER"] = choice.provider
