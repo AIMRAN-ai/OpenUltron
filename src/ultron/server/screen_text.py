@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
-import os
 import re
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +17,9 @@ _KIND = re.compile(
 )
 # The words for it in the languages Ultron speaks; OCR may drop the cedilla.
 _SECRET = re.compile(
-    r"\b(password|passcode|pass code|pin|cvv|cvc|parola\w*|[sş]ifre\w*|senha)\b|पासवर्ड",
+    r"\b(password|passcode|pass code|pin|cvv|cvc|credit card|card number|"
+    r"security code|otp|verification code|api key|"
+    r"parola\w*|[sş]ifre\w*|senha)\b|पासवर्ड",
     re.I,
 )
 
@@ -27,25 +28,25 @@ def ocr(img: Any, scale: int = 2) -> list[list[list]] | None:
     """Lines of [word, x, y, width, height] in *img* pixels; None if OCR can't run."""
     # small UI text reads better enlarged
     scale = max(1, min(scale, _MAX_SIDE // max(img.width, img.height)))
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "screen.png")
-        img.resize((img.width * scale, img.height * scale)).save(path)
-        try:
-            r = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
-                + [str(_SCRIPT), path],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=30,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
+    data = io.BytesIO()
+    img.resize((img.width * scale, img.height * scale)).save(
+        data, "PNG", compress_level=1
+    )
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-File", str(_SCRIPT)],
+            input=data.getvalue(),
+            capture_output=True,
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if r.returncode:
         return None
     lines = []
-    for raw in (r.stdout or "").splitlines():
+    output = r.stdout.decode("utf-8-sig") if isinstance(r.stdout, bytes) else r.stdout
+    for raw in (output or "").splitlines():
         if not raw.startswith("["):
             continue
         words = json.loads(raw)

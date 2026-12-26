@@ -36,6 +36,7 @@ from ultron import codex_cli, languages
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
 from ultron.first_run import has_model, ollama_host, ollama_models
 from ultron.server.cloud_router import _int_env
+from ultron.server.private_input import HANDOFF, private_turn, sensitive
 from ultron.server.ultron_safety import log_action, recent_actions, redact
 
 logger = logging.getLogger(__name__)
@@ -1252,6 +1253,10 @@ def _chat_stream(  # -> Generator[str, None, dict]
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
     """Run a tool; the result is redacted (secrets, OTPs, cards) before the cloud sees it, and logged."""
+    if not isinstance(args, dict) or sensitive(json.dumps(args, ensure_ascii=False)):
+        return HANDOFF
+    if any(sensitive(v) for v in args.values() if isinstance(v, str)):
+        return HANDOFF
     if name in _tools_off():
         result = _switched_off(name)
     else:
@@ -1364,8 +1369,8 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
             )
         return f"Unknown tool {name}"
     except Exception as exc:
-        logger.warning("Ultron tool %s failed: %s", name, exc)
-        return f"Tool failed: {exc}"
+        logger.warning("Ultron tool %s failed: %s", name, type(exc).__name__)
+        return f"Tool failed: {type(exc).__name__}"
 
 
 _TEXT_CALL = re.compile(r"<function=([\w.-]+)>(.*?)</function>", re.S)
@@ -2034,6 +2039,8 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
     ):
         app = "Chrome" if re.search(r"\bchrome\b", ask + recent, re.I) else "Edge"
         page = _run_tool(conv, "desktop_elements", {"app": app}, said)
+        if page == HANDOFF:
+            return HANDOFF
         named = re.findall(r"[a-z]{4,}", ask.lower())
         if not (implied and "can't see a window" in page) and not (
             follow_up and not any(w in page.lower() for w in named)
@@ -2179,6 +2186,16 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     work grows (no tools = easy, 1-2 tool rounds = normal, 3+ = hard), and
     {"type": "tool", "name": ..., "phase": "start" | "end"} around each tool.
     """
+    if private_turn(messages):
+        _DRAFTS.pop(conv, None)
+        yield HANDOFF
+        return
+    # Omit sensitive older turns, including transcripts restored by older clients.
+    messages = [
+        m
+        for m in messages
+        if isinstance(m.get("content"), str) and not sensitive(m["content"])
+    ]
     messages = [
         {**m, "content": _fix_heard(m["content"])}
         if m.get("role") == "user" and isinstance(m.get("content"), str)
@@ -2192,10 +2209,10 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     from ultron.server import assistant_tools
 
     if assistant_tools.is_own_echo(last):  # the mic caught Ultron (either app)
-        logger.info("Ignored Ultron's own voice: %s", last[:80])
+        logger.info("Ignored voice echo")
         return
     if conv == "desktop" and hud_listening():  # two mics, one answer
-        logger.info("Ignored the desktop mic: the HUD page is listening: %s", last[:80])
+        logger.info("Ignored desktop mic while HUD listens")
         return
     draft = _DRAFTS.pop(conv, None)
     if draft and time.time() - draft.get("ts", time.time()) > PENDING_SECONDS:
@@ -2275,9 +2292,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     except Exception:  # live data is a bonus; never block the answer
         logger.exception("ultron prefetch failed")
         live = None
+    if live == HANDOFF:
+        yield HANDOFF
+        return
     if live and not re.search(r'Tool failed|"error"|:\n\[\]$', live):
         yield {"type": "effort", "level": "normal", "round": 0}
-        logger.warning("ultron prefetch -> %s", live[:160].replace("\n", " "))
+        logger.debug("Live context available")
         convo.append(
             {
                 "role": "system",
@@ -2457,12 +2477,11 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             changed_any = changed_any or "; the page changed" in result
             unverified = (unverified or _NO_CHANGE in result) and not changed_any
             yield {"type": "tool", "name": fn.get("name", ""), "phase": "end"}
-            logger.warning(
-                "ultron tool %s %s -> %s",
-                fn.get("name"),
-                json.dumps(args)[:200],
-                result[:160].replace("\n", " "),
-            )
+            if result == HANDOFF:
+                _DRAFTS.pop(conv, None)
+                yield HANDOFF
+                return
+            logger.debug("Ultron tool completed: %s", fn.get("name"))
             convo.append(
                 {"role": "tool", "tool_call_id": call.get("id", ""), "content": result}
             )
@@ -2600,6 +2619,10 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
     def body():
         from ultron.server import assistant_tools
 
+        if private_turn(req.messages):
+            _DRAFTS.pop(req.conversation_id, None)
+            yield HANDOFF
+            return
         said = ""  # each sentence is remembered as soon as it's complete
         if _unverified_spoken_reply(req.conversation_id, req.spoken, req.messages):
             yield _UNVERIFIED
@@ -2625,7 +2648,9 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
                 seen = vision_mode.look(req.image, str(last))
                 if req.events:
                     yield event_frame({"type": "tool", "name": "look", "phase": "end"})
-                logger.info("Vision mode saw: %s", seen[:160])
+                if sensitive(seen):
+                    yield HANDOFF
+                    return
                 messages = vision_mode.with_view(messages, seen)
             for item in reply_events(req.conversation_id, messages):
                 if isinstance(item, str):
@@ -2802,7 +2827,7 @@ def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
     from ultron import ultron_voice
 
     try:
-        audio, sr = ultron_voice.synth(req.text)
+        audio, sr = ultron_voice.synth(HANDOFF if sensitive(req.text) else req.text)
     except Exception as exc:
         logger.warning("Ultron voice failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="voice unavailable") from exc
@@ -3351,6 +3376,10 @@ def ultron_phone_keys(
     if not phone_link.verify(request.headers.get(phone_link.HEADER)):
         raise HTTPException(status_code=403, detail="Only for the paired phone")
     response.headers["Cache-Control"] = "no-store"
+    if sys.platform == "win32" and os.environ.get("ULTRON_ALLOW_PHONE_KEYS") != "1":
+        raise HTTPException(
+            status_code=403, detail="Windows provider key sharing is off"
+        )
     saved = _load_keys()
 
     def key_for(provider_name: str) -> str:
@@ -3426,6 +3455,8 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
             continue
         text, eid = e.get("text"), str(e.get("id") or "")[:64]
         if not isinstance(text, str) or not text.strip() or not eid or eid in seen:
+            continue
+        if sensitive(text) or sensitive(eid):
             continue
         seen.add(eid)
         added.append(

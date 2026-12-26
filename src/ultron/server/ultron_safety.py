@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Any
 
+from ultron import keyfile
 from ultron.core.paths import get_config_dir
 
 HIDDEN = "[hidden]"
@@ -219,7 +220,7 @@ def _file_secrets() -> list[str]:
             return list(_FILE_SECRETS_CACHE["values"])
         values: list[str] = []
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            text = keyfile.read_text(path)
         except OSError:
             text = ""
         for raw in text.splitlines():

@@ -5,6 +5,7 @@ import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Se
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
+import { privateInput, privateNotice } from '../lib/privateInput';
 import { isHindi, replyIn } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
@@ -82,7 +83,7 @@ export type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
   lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR';
-  engine: 'ultron' | 'browser' | 'kokoro';
+  engine: 'ultron' | 'browser' | 'kokoro' | 'offline';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
   rate: number;
@@ -99,11 +100,12 @@ export type Settings = {
   orb: 'neural' | 'classic'; // neural = v3 particle orb (WebGL), classic = filament web
 };
 
+const windowsDesktop = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 const DEFAULTS: Settings = {
   accent: 'ultron',
-  ears: 'browser',
+  ears: windowsDesktop ? 'whisper' : 'browser',
   lang: 'en-IN',
-  engine: 'ultron',
+  engine: windowsDesktop ? 'offline' : 'ultron',
   browserVoice: '',
   kokoroVoice: 'bm_george',
   rate: 1.05,
@@ -151,7 +153,7 @@ function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
     // Ultron -> Ultron: move old saved settings onto Ultron's voice and colour once.
-    if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: 'ultron', accent: 'ultron' });
+    if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: saved.engine || DEFAULTS.engine, accent: 'ultron' });
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
@@ -821,6 +823,7 @@ export function UltronPage() {
       const from = uttFrom;
       uttFrom = -1;
       if (!said || isEcho(said)) return;
+      if (privateInput(said)) return say({ role: 'system', text: privateNotice });
       // Short phrases ("yes", "send", "Ultron") are checked too; only stop words
       // skip the check (stopping is harmless). Clips the server can't judge
       // (voice_id.MIN_SECONDS) pass there, except while a yes is pending.
@@ -854,7 +857,7 @@ export function UltronPage() {
         return;
       }
       netErrRef.current = 0;
-      setHeardLive(live);
+      setHeardLive(privateInput(live) ? '' : live);
       // Barge-in: stop words cut it off while thinking or speaking; talking
       // over it only counts while it is actually speaking. During "thinking"
       // a late result of the user's own question must not abort the reply.
@@ -972,10 +975,17 @@ export function UltronPage() {
         const hindi = isHindi(text);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
         if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
+        if (privateInput(text) || typeof speechSynthesis === 'undefined') return resolve();
         const u = new SpeechSynthesisUtterance(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        const local = speechSynthesis.getVoices().filter((x) => x.localService);
+        const preferred = local.find((x) => x.name === s.browserVoice);
+        const v = s.engine === 'offline'
+          ? preferred || local.find((x) => x.lang === (hindi ? 'hi-IN' : s.lang)) || local.find((x) => /^en/i.test(x.lang)) || local[0]
+          : hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        if (s.engine === 'offline' && !v) return resolve();
         if (v) u.voice = v;
-        if (hindi) u.lang = 'hi-IN';
+        if (s.engine === 'offline' && v) u.lang = v.lang;
+        else if (hindi) u.lang = 'hi-IN';
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -1008,6 +1018,10 @@ export function UltronPage() {
   // ------------------------------------------------------------- conversation
   const respond = useCallback(
     async (text: string, spoken = false) => {
+      if (privateInput(text)) {
+        say({ role: 'system', text: privateNotice });
+        return resume();
+      }
       const runId = ++runIdRef.current;
       const abort = new AbortController();
       abortRef.current = abort;
@@ -1107,6 +1121,7 @@ export function UltronPage() {
       const engine = isSynced() ? s.engine : 'browser';
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
+        if (privateInput(clean)) return;
         if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
         const audio =
           engine === 'kokoro'
@@ -1331,7 +1346,8 @@ export function UltronPage() {
       go('speaking');
       for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
         if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
+        if (privateInput(part)) continue;
+        if (s.engine !== 'browser' && s.engine !== 'offline') {
           const blob = await (s.engine === 'ultron'
             ? ultronSpeech(part)
             : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
@@ -1382,7 +1398,10 @@ export function UltronPage() {
   const handleHeard = useCallback(
     async (raw: string) => {
       let said = raw.trim();
-      console.info('[ultron] heard:', JSON.stringify(said));
+      if (privateInput(said)) {
+        say({ role: 'system', text: privateNotice });
+        return resume();
+      }
       // Always listening: speaking over Ultron interrupts it (echo of its own
       // voice was already filtered out by the recognizer).
       if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') {
@@ -1428,6 +1447,10 @@ export function UltronPage() {
       // Only the owner's voice gets answered here too (a no-op until a voice is learned).
       const [{ text }, owner] = await Promise.all([transcribeAudio(blob, 'utterance.webm'), isOwnerBlob(blob)]);
       const said = (text || '').trim();
+      if (privateInput(said)) {
+        say({ role: 'system', text: privateNotice });
+        return resume();
+      }
       if (said && !owner.owner && !STOP_WORDS.test(said)) {
         say({ role: 'system', text: ignoredNote(said, owner) });
         return resume();
@@ -2089,7 +2112,7 @@ export function UltronPage() {
             <dt>Ears</dt>
             <dd>{settings.ears === 'browser' ? `Browser · ${settings.lang}` : 'Whisper · local'}</dd>
             <dt>Voice</dt>
-            <dd>{settings.engine === 'ultron' ? 'Ultron' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
+            <dd>{settings.engine === 'offline' ? 'Offline' : settings.engine === 'ultron' ? 'Ultron' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
             <dt>Uptime</dt>
             <dd>{stats ? uptime(stats.uptime_s) : 'connecting…'}</dd>
           </dl>
@@ -2231,7 +2254,28 @@ export function UltronPage() {
           </div>
         )}
         <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
+        <input
+          id="jv-input"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onPaste={(event) => {
+            // On Windows, do not even read the clipboard into the chat component.
+            if (windowsDesktop) {
+              event.preventDefault();
+              say({ role: 'system', text: 'Pasting into chat is off on Windows. ' + privateNotice });
+            } else if (privateInput(event.clipboardData.getData('text'))) {
+              event.preventDefault();
+              say({ role: 'system', text: privateNotice });
+            }
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            say({ role: 'system', text: 'Dropping text into chat is disabled. ' + privateNotice });
+          }}
+          placeholder="Type a command without passwords or payment details…"
+          autoComplete="off"
+          spellCheck={false}
+        />
         <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
@@ -2475,20 +2519,23 @@ export function UltronPage() {
               <span>Voice engine</span>
               <Tip text="How Ultron sounds. Ultron is the deep metallic voice, browser is instant neural voices, Kokoro is local (~3 s per sentence, private).">
                 <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                  <option value="ultron">Ultron (deep, metallic)</option>
-                  <option value="browser">Instant (browser neural voices)</option>
+                  <option value="offline">Offline (installed voices only)</option>
+                  <option value="ultron">Ultron (online, deep metallic voice)</option>
+                  <option value="browser">Browser (may use online voices)</option>
                   <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
                 </select>
               </Tip>
             </label>
 
-            {settings.engine === 'browser' ? (
+            {settings.engine === 'browser' || settings.engine === 'offline' ? (
               <label>
                 Voice
                 <select value={settings.browserVoice} onChange={(e) => update({ browserVoice: e.target.value })}>
-                  <option value="">Auto (best British voice)</option>
+                  <option value="">{settings.engine === 'offline'
+                    ? voices.some((v) => v.localService) ? 'Auto (installed voice)' : 'No installed voice · text only'
+                    : 'Auto (best British voice)'}</option>
                   {voices
-                    .filter((v) => /^en/i.test(v.lang))
+                    .filter((v) => settings.engine !== 'offline' || v.localService)
                     .map((v) => (
                       <option key={v.name} value={v.name}>
                         {v.name.replace(/^Microsoft /, '')} · {v.lang}

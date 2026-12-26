@@ -22,6 +22,8 @@ import threading
 import time
 from typing import Any
 
+from ultron.server.private_input import HANDOFF, sensitive
+
 logger = logging.getLogger(__name__)
 
 # step: actions done this run; since/took: when it started and how long it took
@@ -232,7 +234,7 @@ def _screen(conv: str, run_tool, opened: str = "") -> str:  # noqa: ANN001
     opened (it may take a moment to appear), else the one in front."""
     for _ in range(20 if opened else 0):
         got = run_tool(conv, "desktop_elements", {"app": opened}, "")
-        if _WINDOW.search(got):
+        if got == HANDOFF or _WINDOW.search(got):
             return _plain(got)
         time.sleep(0.15)
     return _plain(run_tool(conv, "desktop_elements", {"app": ""}, ""))
@@ -528,7 +530,8 @@ def _seen(text: str, screen: str) -> bool:
     """A "done" whose every number is on screen ("12 + 30 = 42") needs no model round
     to confirm. ponytail: numbers only; a done with none is checked by the model."""
     nums = [n.replace(",", "") for n in _NUMS.findall(text)]
-    return bool(nums) and all(n in screen.replace(",", "") for n in nums)
+    visible = {n.replace(",", "") for n in _NUMS.findall(screen)}
+    return bool(nums) and all(n in visible for n in nums)
 
 
 def _cursor(**kw: Any) -> None:
@@ -553,6 +556,9 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     """Do the request, yielding what Ultron says. Ends on done, Esc twice or a nudge."""
     from ultron.server import desktop_control, ultron_brain
 
+    if sensitive(said):
+        yield HANDOFF
+        return
     run_tool = run_tool or ultron_brain._run_tool
     if not _RUN.acquire(blocking=False):
         yield "I'm already driving. Press Esc twice to stop me first."
@@ -609,6 +615,12 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             STATE["step"] = 1
             _cursor(state="flying", verb="open", label=first[1][:40], step=1)
             result = _do(conv, "open", {"text": first[1]}, said, stop, run_tool, "")
+            if result == HANDOFF:
+                yield finish(HANDOFF, "stopped")
+                return
+            if result.startswith(("Tool failed:", "Windows wouldn't")):
+                yield finish(result, "stopped")
+                return
             ok = not re.match(r"I couldn't|That isn't|Nothing to", result)
             done_lines.append(f'open "{first[1]}" -> {result[:160]}')
             if result.startswith("Prepared but NOT done"):
@@ -625,6 +637,9 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             _status("looking")
             _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
+            if screen == HANDOFF:
+                yield finish(HANDOFF, "stopped")
+                return
             # Act in the window just read, even if another one jumps in front meanwhile.
             m = _WINDOW.search(screen)
             app = json.loads(f'"{m[1]}"') if m else ""
@@ -643,6 +658,9 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 if step is None:
                     continue
                 cmd, a = step
+                if sensitive(line):
+                    yield finish(HANDOFF, "stopped")
+                    return
                 if stop.why:  # Esc twice, any time
                     break
                 if not acted:  # moving the mouse while the model thinks is fine
@@ -655,8 +673,13 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 if cmd == "done":
                     # claimed right after acting: fine if the screen shows its numbers,
                     # else look again with the model before believing it
-                    if acted and not _seen(a["text"], _screen(conv, run_tool)):
-                        break
+                    if acted:
+                        check = _screen(conv, run_tool)
+                        if check == HANDOFF:
+                            yield finish(HANDOFF, "stopped")
+                            return
+                        if not _seen(a["text"], check):
+                            break
                     yield finish(a["text"], "done")
                     return
                 _status(line.strip()[:60])
@@ -671,6 +694,11 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 )
                 result = _do(conv, cmd, a, said, stop, run_tool, app)
                 _cursor(state="idle")
+                if result == HANDOFF or result.startswith(
+                    ("Windows wouldn't", "Tool failed:", "That window is gone")
+                ):
+                    yield finish(result, "stopped")
+                    return
                 stop.mark()
                 done_lines.append(f"{line.strip()} -> {result[:160]}")
                 acted = True
@@ -698,7 +726,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 )
                 return
         yield finish(
-            "I stopped after several steps; tell me if there's more to do.", "done"
+            "I reached the step limit and could not verify completion.", "stopped"
         )
     except Exception as exc:
         logger.warning("Pilot run failed: %s", exc)

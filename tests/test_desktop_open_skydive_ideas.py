@@ -354,6 +354,7 @@ def _point_setup(monkeypatch, reply, items):
     from ultron.server import vision_mode
 
     sent = {}
+    monkeypatch.setenv("ULTRON_ALLOW_SCREEN_AI", "1")
     monkeypatch.setattr(d, "_snapshot", lambda w, fresh=False, unnamed=False: items)
     monkeypatch.setattr(d, "focus", lambda h: True)
     monkeypatch.setattr(d.screen_text, "ocr", lambda img: [])

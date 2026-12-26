@@ -2,6 +2,7 @@
 setlocal
 rem Starts Ultron: the tray icon near the clock, the floating orb and the Ultron window.
 rem   Start Ultron.cmd            start (the first time, it asks for your AI key; you can skip)
+rem   Start Ultron.cmd --protect-settings encrypt an existing settings file and exit
 rem   Start Ultron.cmd --codex   sign in with ChatGPT for text chat, no API key
 rem   Start Ultron.cmd --setup    change your AI, keys and extras
 rem   Start Ultron.cmd --no-start setup and checks only

@@ -468,3 +468,10 @@ def test_says_why_the_brain_failed(monkeypatch):
     assert said == [
         "Pilot mode hit a problem talking to my brain. Try again in a moment."
     ]
+
+
+def test_private_window_stops_before_planning(monkeypatch):
+    _setup(monkeypatch, [])
+    monkeypatch.setattr(p, "_stream", lambda *_: pytest.fail("model was called"))
+    assert list(p.run("t", "click the button", lambda *a: p.HANDOFF)) == [p.HANDOFF]
+    assert p.STATE["status"] == "stopped"
