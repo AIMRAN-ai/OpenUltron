@@ -1,0 +1,46 @@
+PE checksum   : 01931363
+
+Signature Index: 0  (Primary Signature)
+
+Message digest algorithm  : SHA256
+Current message digest    : C02E5F2B1F8F1CB04C34FC953B3B397E81E3ADD492A96CC74E165F10B2FD9376 
+Calculated message digest : C02E5F2B1F8F1CB04C34FC953B3B397E81E3ADD492A96CC74E165F10B2FD9376 
+
+Signer's certificate:
+	------------------
+	Signer #0:
+		Subject: /CN=OpenUltron Windows Preview (self-signed)
+		Issuer : /CN=OpenUltron Windows Preview (self-signed)
+		Serial : 52920D046655E33C3B30EABC13DA9A9F834F3E09
+		Certificate expiration date:
+			notBefore : Dec 26 13:22:22 2026 GMT
+			notAfter : Dec 26 13:22:22 2027 GMT
+
+Message digest algorithm: SHA256
+
+Authenticated attributes:
+	Signing time: Dec 26 13:22:22 2026 GMT
+	Microsoft Individual Code Signing purpose
+	Message digest: 0A0C12F75FF41DE3FFBA0301D815BC83C5F053C0CB51BA83C71A522AD265CEC7 
+	URL description: https://github.com/AIMRAN-ai/OpenUltron
+	Text description: OpenUltron Windows x64 Preview 1
+
+CAfile: OpenUltron-preview.pem
+TSA's certificates file: /etc/ssl/certs/ca-certificates.crt
+
+Timestamp is not available
+
+Signing certificate chain verified using:
+	------------------
+	Signer #0:
+		Subject: /CN=OpenUltron Windows Preview (self-signed)
+		Issuer : /CN=OpenUltron Windows Preview (self-signed)
+		Serial : 52920D046655E33C3B30EABC13DA9A9F834F3E09
+		Certificate expiration date:
+			notBefore : Dec 26 13:22:22 2026 GMT
+			notAfter : Dec 26 13:22:22 2027 GMT
+
+Signature verification: ok
+
+Number of verified signatures: 1
+Succeeded
