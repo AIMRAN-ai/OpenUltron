@@ -27,6 +27,7 @@ import { answer, cloudNames, errorText, forgetPcKeys, gemmaState, pcKeys, routes
 import { hydrateVault } from '../lib/vault';
 import { parseCommand, runCommand } from '../lib/commands';
 import { routineCommand } from '../lib/routines';
+import { pilotProgress } from '../lib/desktopPilot';
 import { fly, pilotState } from '../lib/pilot';
 import { lessons, parseTask, runTask } from '../lib/teach';
 import { facts, HANDS_NOTE, HANDS_SAID, memoryCommand, memoryNote, recitesHands } from '../lib/skills';
@@ -319,6 +320,7 @@ export function UltronPage() {
   const [vision, setVision] = useState(false);
   // Pilot mode: Ultron drives the PC; the server owns it, so this only mirrors and switches it.
   const [pilot, setPilot] = useState('');
+  const [pilotDetail, setPilotDetail] = useState('');
   // On a phone, Pilot works in other apps (lib/pilot.ts). It asks for support at every switch-on.
   const [flying, setFlying] = useState(false);
   const flyingRef = useRef(flying);
@@ -330,6 +332,7 @@ export function UltronPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!d) return;
+        setPilotDetail('');
         setPilot(d.on ? 'ready' : '');
         void announce(d.say);
       })
@@ -1371,6 +1374,7 @@ export function UltronPage() {
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
+          setPilotDetail(d?.pilot_on && d.pilot_status !== 'ready' ? pilotProgress(d) : '');
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
           // "learn my voice" said to the desktop app: open the voice setup here
           const at = d?.voice_setup_at ?? 0;
@@ -2052,7 +2056,9 @@ export function UltronPage() {
               </button>
             </Tip>
             {!onPhone() && (
-              <Tip text="Pilot mode: tell Ultron what to do and it drives your mouse and keyboard. Esc twice stops it.">
+              <Tip text={pilot
+                ? [pilotDetail, 'Click to turn off Pilot or press Esc twice to stop this task.'].filter(Boolean).join(' ')
+                : 'Pilot can operate your mouse and keyboard. Press Esc twice to stop.'}>
                 <button
                   className={`jv-vis-pill ${pilot ? 'jv-on' : ''}`}
                   onClick={togglePilot}

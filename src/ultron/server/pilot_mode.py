@@ -32,10 +32,17 @@ STATE: dict[str, Any] = {
     "at": 0.0,
     "status": "",
     "step": 0,
+    "round": 0,
+    "recent": (),
     "since": 0.0,
     "took": 0.0,
 }
-ROUNDS = 8  # screens looked at per request
+ROUNDS = 8  # model turns, including completion checks
+MAX_ACTIONS = 24
+MAX_BATCH = 6  # refresh stale controls before taking more actions
+MAX_SECONDS = 120
+_CONTROL = threading.Lock()
+_current: _Stop | None = None
 MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
 # presses in tests); this one did 12+30 right every time in ~2 s. Free on NVIDIA.
@@ -63,9 +70,9 @@ done "summary"                  the request is finished: one short sentence
 
 Rules: type numbers and text rather than clicking keys one by one. Only act on what is
 in the list or clearly on screen. The list is in the order the items appear, top to
-bottom, so "the 6th item" is the sixth one in it, headings included. Write every step
-you can do on this screen at once. After one that opens a new window or page, stop: you
-then get the new screen.
+bottom, so "the 6th item" is the sixth one in it, headings included.
+Respect the action budget. When no actions remain, report only a result you can
+verify. After opening a new window or page, stop to get the new screen.
 Never repeat a step that already worked. done is only accepted once you have seen the
 result on the screen: after acting, just stop, and you get the new screen to check.
 
@@ -131,11 +138,22 @@ class _Stop:
     """Esc twice within a second, or the user moving the mouse, stops a run."""
 
     def __init__(self) -> None:
-        self.why = ""
+        self._reason = ""
+        self._deadline = time.monotonic() + MAX_SECONDS
         self.quiet_until = 0.0  # our own Esc presses don't count
         self.cursor: tuple[int, int] | None = None
         self._done = threading.Event()
         threading.Thread(target=self._watch, daemon=True, name="pilot-esc").start()
+
+    @property
+    def why(self) -> str:
+        if not self._reason and time.monotonic() >= self._deadline:
+            self._reason = "Pilot reached its time limit. Please check the last action."
+        return self._reason
+
+    @why.setter
+    def why(self, reason: str) -> None:
+        self._reason = reason
 
     def _watch(self) -> None:
         user32 = ctypes.windll.user32
@@ -182,7 +200,10 @@ def _cursor_pos() -> tuple[int, int]:
 
 
 def set_on(on: bool) -> str:
-    STATE.update(on=on, at=time.time(), status="ready" if on else "")
+    with _CONTROL:
+        if not on and _current is not None:
+            _current.why = "You turned Pilot off, so I stopped."
+        STATE.update(on=on, at=time.time(), status="ready" if on else "")
     if on:
         return (
             "Pilot mode on. Tell me what to do on your PC. Press Esc twice to stop me."
@@ -225,6 +246,15 @@ def is_a_request(text: str) -> bool:
     return not (_WH.match(body) or _AUX.match(body))  # "where is Save", "is it open?"
 
 
+def _record_action(verb: str) -> None:
+    """Store only command kinds in the progress feed, never model arguments."""
+    STATE.update(
+        step=STATE["step"] + 1,
+        recent=(*STATE["recent"][-5:], verb),
+    )
+    _status(verb)
+
+
 def _status(text: str) -> None:
     STATE.update(status=text[:60], at=time.time())
 
@@ -243,8 +273,7 @@ def _screen(
     stop: _Stop,
     opened: str = "",
 ) -> str:
-    """A window and its numbered controls, as the model sees them: the app just
-    opened (it may take a moment to appear), else the one in front."""
+    """Read a named target if requested. Never replace it with another window."""
     for _ in range(20 if opened else 0):
         if stop.why:
             return ""
@@ -253,6 +282,9 @@ def _screen(
             return _plain(got)
         _pause(stop, 150)
     if stop.why:
+        return ""
+    if opened:
+        stop.why = "I couldn't locate the requested window. Please bring it forward."
         return ""
     return _plain(run_tool(conv, "desktop_elements", {"app": ""}, ""))
 
@@ -366,18 +398,26 @@ def _post(  # noqa: ANN001
 def _until_stopped(chunks, stop: _Stop):  # noqa: ANN001  -> Iterator[str]
     """The AI's text as it comes, but give up the moment Pilot is stopped: a slow
     AI must not hold up Esc. The read goes on in its own thread until its next piece."""
-    got: queue.Queue[tuple[str, Any]] = queue.Queue()
+    got: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=32)
     left = threading.Event()
+
+    def send(kind: str, value: Any) -> None:
+        while not left.is_set():
+            try:
+                got.put((kind, value), timeout=0.05)
+                return
+            except queue.Full:
+                continue
 
     def read() -> None:
         try:
             for piece in chunks:
                 if left.is_set():
                     return
-                got.put(("text", piece))
-            got.put(("end", None))
+                send("text", piece)
+            send("end", None)
         except Exception as exc:  # raised again below, in Pilot's own thread
-            got.put(("error", exc))
+            send("error", exc)
 
     threading.Thread(target=read, daemon=True, name="pilot-ai").start()
     try:
@@ -578,12 +618,29 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     if sensitive(said):
         yield HANDOFF
         return
-    run_tool = run_tool or ultron_brain._run_tool
-    if not _RUN.acquire(blocking=False):
+    dispatch = run_tool or ultron_brain._run_tool
+    global _current
+    with _CONTROL:
+        if _RUN.acquire(blocking=False):
+            try:
+                stop = _current = _Stop()
+            except Exception:
+                _RUN.release()
+                raise
+        else:
+            stop = None
+    if stop is None:
         yield "I'm already driving. Press Esc twice to stop me first."
         return
-    stop = _Stop()
-    STATE.update(step=0, since=time.time(), took=0.0)
+    STATE.update(step=0, round=0, recent=(), since=time.time(), took=0.0)
+
+    def guarded_tool(*args: Any, **kwargs: Any) -> str:
+        # An open command may read controls, try a click, then launch an app.
+        # Check again between those operations if the user switched Pilot off.
+        return stop.why or dispatch(*args, **kwargs)
+
+    previous = None
+    repeats = 0
     desktop_control.HALT = lambda: bool(stop.why)  # Esc also ends a long typing
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
     done_lines: list[str] = []
@@ -630,10 +687,15 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
         if first and _in_a_list(first[1]):  # a position on screen: read it first
             first = None
         if first:  # no model for the open itself
-            _status(f'open "{first[1]}"')
-            STATE["step"] = 1
+            if stop.why:
+                yield finish(stop.why, "stopped")
+                return
+            _record_action("open")
             _cursor(state="flying", verb="open", label=first[1][:40], step=1)
-            result = _do(conv, "open", {"text": first[1]}, said, stop, run_tool, "")
+            result = _do(conv, "open", {"text": first[1]}, said, stop, guarded_tool, "")
+            if stop.why:
+                yield finish(stop.why, "stopped")
+                return
             if result == HANDOFF:
                 yield finish(HANDOFF, "stopped")
                 return
@@ -652,10 +714,10 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 yield finish(result, "done")
                 return
             opened = _opened_name(first[1]) if ok else ""
-        for _ in range(ROUNDS):
+        for turn in range(1, ROUNDS + 1):
             _status("looking")
             _cursor(state="thinking", verb="", label="looking", typed="")
-            screen, opened = _screen(conv, run_tool, stop, opened), ""
+            screen, opened = _screen(conv, guarded_tool, stop, opened), ""
             if stop.why:
                 yield finish(stop.why, "stopped")
                 return
@@ -665,8 +727,18 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             # Act in the window just read, even if another one jumps in front meanwhile.
             m = _WINDOW.search(screen)
             app = json.loads(f'"{m[1]}"') if m else ""
+            if not app.strip():
+                yield finish(
+                    "I couldn't identify a window to act in, so I stopped.", "stopped"
+                )
+                return
+            remaining = MAX_ACTIONS - STATE["step"]
+            budget = (
+                f"\nActions left: {remaining}. Use at most "
+                f"{min(MAX_BATCH, remaining)} actions before checking the screen."
+            )
             msgs = [
-                {"role": "system", "content": PROMPT},
+                {"role": "system", "content": PROMPT + budget},
                 {
                     "role": "user",
                     "content": f"Request: {said}\n\nDone so far:\n"
@@ -674,6 +746,8 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     + f"\n\nScreen now:\n{screen}",
                 },
             ]
+            STATE["round"] = turn
+            batch = 0
             acted = False
             for line in _lines(_until_stopped(_stream(msgs), stop)):
                 step = parse(line)
@@ -696,7 +770,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     # claimed right after acting: fine if the screen shows its numbers,
                     # else look again with the model before believing it
                     if acted:
-                        check = _screen(conv, run_tool, stop)
+                        check = _screen(conv, guarded_tool, stop)
                         if stop.why:
                             break
                         if check == HANDOFF:
@@ -706,8 +780,29 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                             break
                     yield finish(a["text"], "done")
                     return
-                _status(line.strip()[:60])
-                STATE["step"] += 1
+                if STATE["step"] >= MAX_ACTIONS:
+                    yield finish(
+                        "Pilot reached its action limit. Please check the last action.",
+                        "stopped",
+                    )
+                    return
+                # Compare only consecutive single-action turns. Repeated keys in
+                # one intentional sequence (e.g. entering 11) remain valid.
+                if not acted and cmd != "wait":
+                    signature = (screen, cmd, a)
+                    repeats = repeats + 1 if signature == previous else 1
+                    previous = signature
+                    if repeats >= 3:
+                        yield finish(
+                            "The same action twice left the screen unchanged. "
+                            "I stopped before trying it again.",
+                            "stopped",
+                        )
+                        return
+                else:
+                    previous = None
+                batch += 1
+                _record_action(cmd)
                 _cursor(
                     state="flying",
                     verb=cmd,
@@ -716,8 +811,10 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     typed="",
                     target=None,
                 )
-                result = _do(conv, cmd, a, said, stop, run_tool, app)
+                result = _do(conv, cmd, a, said, stop, guarded_tool, app)
                 _cursor(state="idle")
+                if stop.why:
+                    break
                 if result == HANDOFF or result.startswith(
                     ("Windows wouldn't", "Tool failed:", "That window is gone")
                 ):
@@ -736,6 +833,8 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 if cmd in _CHANGES:
                     opened = _opened_name(a["text"])
                     break  # look at the new screen before going on
+                if batch >= MAX_BATCH or STATE["step"] >= MAX_ACTIONS:
+                    break  # discard queued commands and request a fresh observation
             if stop.why:
                 yield finish(stop.why, "stopped")
                 return
@@ -767,7 +866,9 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
         stop.close()
         STATE["at"] = time.time()  # the idle clock starts after the run
         STATE["took"] = STATE["at"] - STATE["since"]
-        _RUN.release()
+        with _CONTROL:
+            _current = None
+            _RUN.release()
 
 
 if __name__ == "__main__":  # self-check of the command parser

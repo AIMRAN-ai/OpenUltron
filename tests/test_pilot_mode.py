@@ -492,3 +492,113 @@ def test_cancel_during_wait_and_window_discovery(monkeypatch):
     assert p._screen("", lambda *args: reads.append(args) or "", stop, "Editor") == ""
     assert len(reads) == 1
     assert sleeps == [0.025, 0.025]
+
+
+def test_batch_refresh_discards_unseen_tail(monkeypatch):
+    monkeypatch.setattr(p, "MAX_BATCH", 2)
+    calls, tool = _setup(
+        monkeypatch,
+        ["press a\npress a\npress b\n", 'done "Checked."'],
+    )
+    assert list(p.run("t", "enter two letters", tool)) == ["Checked."]
+    assert [n for n, _ in calls] == [
+        "desktop_elements",
+        "desktop_keys",
+        "desktop_keys",
+        "desktop_elements",
+    ]
+    assert p.STATE["round"] == 2
+    assert p.STATE["recent"] == ("press", "press")
+
+
+def test_action_cap_includes_direct_open_and_allows_final_check(monkeypatch):
+    monkeypatch.setattr(p, "MAX_ACTIONS", 2)
+    calls, tool = _setup(monkeypatch, ['type "hello"', "press enter"])
+    result = list(p.run("t", "open Notepad and write a note", tool))
+    assert "action limit" in result[0]
+    assert p.STATE["step"] == 2
+    assert not any(name == "desktop_keys" for name, _ in calls)
+    _, tool = _setup(monkeypatch, ['type "hello"', 'done "Checked."'])
+    assert list(p.run("t", "open Notepad and write a note", tool)) == ["Checked."]
+
+
+def test_repeated_attempt_on_unchanged_screen_stops_before_third(monkeypatch):
+    calls, tool = _setup(monkeypatch, ['click "One"'] * 3)
+    assert "unchanged" in list(p.run("t", "select the item", tool))[0]
+    assert sum(n == "desktop_click" for n, _ in calls) == 2
+
+
+def test_changed_screen_permits_same_control(monkeypatch):
+    calls, tool = _setup(monkeypatch, ['click "Next"'] * 3 + ['done "Checked."'])
+
+    def advancing(conv, name, args, said):
+        out = tool(conv, name, args, said)
+        return out + str(len(calls)) if name == "desktop_elements" else out
+
+    assert list(p.run("t", "step through the pages", advancing)) == ["Checked."]
+    assert p.STATE["step"] == 3
+
+
+def test_off_switch_cancels_even_if_reenabled_before_next_command(monkeypatch):
+    calls, tool = _setup(monkeypatch, ['type "draft notes"\npress enter'])
+
+    def switch(conv, name, args, said):
+        if name == "desktop_type":
+            assert p.STATE["status"] == "type"
+            assert "draft notes" not in str(p.STATE)
+            p.set_on(False)
+            p.set_on(True)
+        return tool(conv, name, args, said)
+
+    try:
+        assert "turned Pilot off" in list(p.run("t", "write a note", switch))[0]
+        assert not any(name == "desktop_keys" for name, _ in calls)
+        assert p._current is None
+        assert list(p.run("t", "open Notepad", tool)) == ["ok"]
+        assert p.STATE["recent"] == ("open",)
+        assert p.STATE["round"] == 0
+    finally:
+        p.set_on(False)
+
+
+def test_time_budget_stops_silent_stream(monkeypatch):
+    monkeypatch.setattr(p._Stop, "_watch", lambda self: None)
+    monkeypatch.setattr(p, "MAX_SECONDS", 0.04)
+    stop = p._Stop()
+
+    def late():
+        p.time.sleep(0.3)
+        yield "press enter"
+
+    try:
+        assert list(p._until_stopped(late(), stop)) == []
+        assert "time limit" in stop.why
+    finally:
+        stop.close()
+
+
+def test_missing_target_never_reads_an_unrelated_window(monkeypatch):
+    _setup(monkeypatch, [])
+    monkeypatch.setattr(p, "_pause", lambda *_: None)
+    monkeypatch.setattr(p, "_stream", lambda *_: pytest.fail("model was called"))
+    reads = []
+
+    def tool(conv, name, args, said):
+        if name == "open_app":
+            return "Opened."
+        assert name == "desktop_elements"
+        reads.append(args["app"])
+        return "I can't see a window for Editor."
+
+    result = list(p.run("t", "open Editor and write a note", tool))
+    assert "requested window" in result[0]
+    assert reads and set(reads) == {"Editor"}
+    assert p.STATE["round"] == 0
+
+
+def test_unidentified_window_never_reaches_planner(monkeypatch):
+    _setup(monkeypatch, [])
+    monkeypatch.setattr(p, "_stream", lambda *_: pytest.fail("model was called"))
+    result = list(p.run("t", "click Next", lambda *_: "Tool failed: unavailable"))
+    assert "identify a window" in result[0]
+    assert p.STATE["step"] == 0

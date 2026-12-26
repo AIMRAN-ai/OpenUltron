@@ -431,6 +431,12 @@ Then open **http://localhost:5173/ultron**.
 
 > Only one listener runs at a time. While the HUD's mic is on, the floating orb pauses itself so you are not answered twice. Turn the HUD mic off (or close it) and the orb resumes within ~8 seconds.
 
+## Windows Pilot task controls
+
+Hover over Pilot or focus it with the keyboard to see attempted commands, model turns and the last six command types. Press **Esc twice** to stop the current task. Turning Pilot off also cancels the task. A tool already running may finish. Check what changed before retrying.
+
+Pilot allows **24 attempted commands, 8 model turns and 120 seconds** per request. It reads the controls again after six commands or when opening another app. A requested window that cannot be located stops the task. Windows with unusual titles may need to be opened manually. [See how the limits and privacy protections work](docs/pilot-controls.md).
+
 ## More about the voice assistant
 
 - **Voice ID.** On first start Ultron asks you to read three short sentences and learns your voice. The voiceprint is a small file in `~/.openjarvis`, made by a local model, and never leaves your PC. Say "learn my voice" to redo it, or "forget my voice" to turn it off (both are also in Settings → Your voice).
