@@ -229,14 +229,31 @@ def _status(text: str) -> None:
     STATE.update(status=text[:60], at=time.time())
 
 
-def _screen(conv: str, run_tool, opened: str = "") -> str:  # noqa: ANN001
+def _pause(stop: _Stop, ms: int) -> None:
+    """Keep long model waits interruptible, including during app startup."""
+    while ms > 0 and not stop.why:
+        step = min(ms, 25)
+        time.sleep(step / 1000)
+        ms -= step
+
+
+def _screen(
+    conv: str,
+    run_tool,  # noqa: ANN001
+    stop: _Stop,
+    opened: str = "",
+) -> str:
     """A window and its numbered controls, as the model sees them: the app just
     opened (it may take a moment to appear), else the one in front."""
     for _ in range(20 if opened else 0):
+        if stop.why:
+            return ""
         got = run_tool(conv, "desktop_elements", {"app": opened}, "")
         if got == HANDOFF or _WINDOW.search(got):
             return _plain(got)
-        time.sleep(0.15)
+        _pause(stop, 150)
+    if stop.why:
+        return ""
     return _plain(run_tool(conv, "desktop_elements", {"app": ""}, ""))
 
 
@@ -437,7 +454,9 @@ def _do(  # noqa: ANN001
 ) -> str:
     """Run one command in window `app` through the brain's tools."""
     if cmd == "wait":
-        time.sleep(a["ms"] / 1000)
+        _pause(stop, a["ms"])
+        if stop.why:
+            return stop.why
         return f"waited {a['ms']} ms"
     if cmd == "open":
         name = _FILE_SAID.sub("", a["text"])
@@ -636,7 +655,10 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
         for _ in range(ROUNDS):
             _status("looking")
             _cursor(state="thinking", verb="", label="looking", typed="")
-            screen, opened = _screen(conv, run_tool, opened), ""
+            screen, opened = _screen(conv, run_tool, stop, opened), ""
+            if stop.why:
+                yield finish(stop.why, "stopped")
+                return
             if screen == HANDOFF:
                 yield finish(HANDOFF, "stopped")
                 return
@@ -674,7 +696,9 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     # claimed right after acting: fine if the screen shows its numbers,
                     # else look again with the model before believing it
                     if acted:
-                        check = _screen(conv, run_tool)
+                        check = _screen(conv, run_tool, stop)
+                        if stop.why:
+                            break
                         if check == HANDOFF:
                             yield finish(HANDOFF, "stopped")
                             return

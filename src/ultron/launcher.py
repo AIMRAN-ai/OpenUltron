@@ -199,6 +199,10 @@ def check_local(keys: dict[str, str]) -> list[Check]:
 
 def check_install() -> list[Check]:
     found = []
+    if (ROOT / ".bundled-hud").is_file():
+        if not (ROOT / "src/ultron/server/static/index.html").is_file():
+            return [Check(False, "Windows interface missing", "Run setup again")]
+        return []
     if not (ROOT / "frontend" / "node_modules").is_dir():
         found.append(
             Check(

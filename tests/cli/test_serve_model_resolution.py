@@ -62,3 +62,16 @@ def test_server_model_keeps_explicit_cli_model() -> None:
     )
 
     assert model == "explicit-model"
+
+
+def test_offline_desktop_does_not_advertise_or_run_a_model():
+    import pytest
+
+    from ultron.engine.offline import EngineConnectionError, OfflineEngine
+
+    engine = OfflineEngine()
+    assert not engine.health()
+    assert not engine.can_serve("codex")
+    assert engine.list_models() == []
+    with pytest.raises(EngineConnectionError):
+        engine.generate([], model="codex")

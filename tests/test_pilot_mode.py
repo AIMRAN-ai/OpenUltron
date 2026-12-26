@@ -475,3 +475,20 @@ def test_private_window_stops_before_planning(monkeypatch):
     monkeypatch.setattr(p, "_stream", lambda *_: pytest.fail("model was called"))
     assert list(p.run("t", "click the button", lambda *a: p.HANDOFF)) == [p.HANDOFF]
     assert p.STATE["status"] == "stopped"
+
+
+def test_cancel_during_wait_and_window_discovery(monkeypatch):
+    stop = _NoStop()
+    sleeps = []
+    reads = []
+
+    def cancel(seconds):
+        sleeps.append(seconds)
+        stop.why = "Esc twice"
+
+    monkeypatch.setattr(p.time, "sleep", cancel)
+    assert p._do("", "wait", {"ms": 3000}, "", stop, None, "") == stop.why
+    stop.why = ""
+    assert p._screen("", lambda *args: reads.append(args) or "", stop, "Editor") == ""
+    assert len(reads) == 1
+    assert sleeps == [0.025, 0.025]

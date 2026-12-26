@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from pathlib import Path
 
 import click
 from rich.console import Console
@@ -271,8 +272,6 @@ def serve(
     telem_store = None
     if config.telemetry.enabled:
         try:
-            from pathlib import Path
-
             from ultron.telemetry.store import TelemetryStore
 
             db_path = Path(config.telemetry.db_path).expanduser()
@@ -289,6 +288,20 @@ def serve(
         model_name or config.server.model or config.intelligence.default_model or None
     )
     resolved = get_engine(config, engine_key, model=selection_model)
+    # The bundled desktop's /v1/ultron routes (including Codex chat) use
+    # their own provider. Keep normal auth, middleware and tool checks active.
+    if (
+        resolved is None
+        and not engine_key
+        and not model_name
+        and bind_host == "127.0.0.1"
+        and (Path(__file__).resolve().parents[3] / ".bundled-hud").is_file()
+    ):
+        from ultron.engine.offline import OfflineEngine
+
+        resolved = ("offline", OfflineEngine())
+        model_name = "offline"
+        console.print("Desktop only. No general inference engine available.")
     if resolved is None:
         console.print(
             "[red bold]No inference engine available.[/red bold]\n\n"
@@ -352,7 +365,7 @@ def serve(
         logger.debug("Engine instrumentation failed: %s", exc)
 
     # Discover models
-    all_engines = discover_engines(config)
+    all_engines = [] if engine_name == "offline" else discover_engines(config)
     all_models = discover_models(all_engines)
     for ek, model_ids in all_models.items():
         merge_discovered_models(ek, model_ids)

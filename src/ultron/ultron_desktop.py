@@ -45,6 +45,7 @@ from ultron.loopback import listening_ports
 from ultron.server.private_input import HANDOFF, sensitive
 
 ROOT = Path(__file__).resolve().parents[2]
+BUNDLED = (ROOT / ".bundled-hud").is_file()
 HOME_DIR = get_config_dir()
 KEYS = HOME_DIR / "cloud-keys.env"
 SETTINGS = HOME_DIR / "desktop.json"
@@ -159,11 +160,16 @@ def _is_ultron(port: int) -> bool:
         return False
 
 
+def _hud_base(port: int) -> str:
+    host = "127.0.0.1" if BUNDLED else "localhost"
+    return f"http://{host}:{port}"
+
+
 def _is_hud(port: int) -> bool:
     try:
         return (
             "<title>Ultron</title>"
-            in httpx.get(f"http://localhost:{port}/", timeout=2).text
+            in httpx.get(f"{_hud_base(port)}/ultron", timeout=2).text
         )
     except httpx.HTTPError:
         return False
@@ -171,6 +177,11 @@ def _is_hud(port: int) -> bool:
 
 def _find_hud() -> int | None:
     """Probe both loopback families together before asking Vite for its title."""
+    if BUNDLED:
+        pin = os.environ.get("ULTRON_API_PORT", "")
+        ports = [int(pin)] if pin.isdigit() else list(range(8000, 8010))
+        live = listening_ports(ports, wait_s=0.1, ipv6=False)
+        return next((p for p in live if _is_ultron(p) and _is_hud(p)), None)
     env = os.environ.get("ULTRON_HUD_PORT", "")
     ports = [int(env)] if env.isdigit() else list(range(5173, 5183))
     candidates = listening_ports(ports, wait_s=0.1, ipv6=True)
@@ -326,9 +337,11 @@ def ensure_services() -> list[str]:
         problems.append(problem)
     port = _api_port()
     API = f"http://127.0.0.1:{port}"
-    HUD_PORT = _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
-    HUD = f"http://localhost:{HUD_PORT}/ultron"
-    if (port, HUD_PORT) != (8000, 5173):
+    HUD_PORT = port if BUNDLED else _pick_port(5173, _is_hud, "ULTRON_HUD_PORT")
+    HUD = f"{_hud_base(HUD_PORT)}/ultron"
+    if BUNDLED:
+        os.environ["ULTRON_HUD_PORT"] = str(port)
+    if (port, HUD_PORT) != (8000, 8000 if BUNDLED else 5173):
         log.info(
             "Default ports are used by another app; Ultron uses API %d, HUD %d",
             port,
@@ -340,16 +353,17 @@ def ensure_services() -> list[str]:
     server = None
     if not _port_open(port):
         log.info("Starting Ultron server")
+        bind = ["--host", "127.0.0.1"] if BUNDLED else []
         server = _spawn(
             "the Ultron server",
-            [*_ultron_cmd(), "serve", "--port", str(port)],
+            [*_ultron_cmd(), "serve", "--port", str(port), *bind],
             out,
             ROOT,
         )
         if server is None:
             problems.append("The Ultron server didn't start")
             return problems
-    if not _is_hud(HUD_PORT):
+    if not BUNDLED and not _is_hud(HUD_PORT):
         log.info("Starting Ultron HUD")
         hud_cmd = [*_ultron_cmd(), "gui", "--no-browser", "--no-server"]
         hud_cmd += ["--api-port", str(port)]
@@ -1113,7 +1127,7 @@ def open_hud() -> None:
             while time.monotonic() < deadline:
                 port = _find_hud()
                 if port:
-                    url = f"http://localhost:{port}/ultron?app=1"  # app=1: the page can float
+                    url = f"{_hud_base(port)}/ultron?app=1"  # app=1: the page can float
                     break
                 time.sleep(delay)
                 delay = min(1.0, delay * 1.5)

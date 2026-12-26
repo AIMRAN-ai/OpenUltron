@@ -136,3 +136,34 @@ def test_find_hud_verifies_only_listeners(monkeypatch):
     assert asked == [5174, 5181]
     monkeypatch.setenv("ULTRON_HUD_PORT", "5174")
     assert ultron_desktop._find_hud() is None
+
+
+def test_packaged_ui_uses_one_loopback_server(monkeypatch, tmp_path):
+    d = ultron_desktop
+    calls = []
+    monkeypatch.setattr(d, "BUNDLED", True)
+    monkeypatch.setattr(d, "HOME_DIR", tmp_path)
+    monkeypatch.setattr(d, "_uses_local_omniroute", lambda: False)
+    monkeypatch.setattr(d, "_api_port", lambda: 8003)
+    monkeypatch.setattr(d, "_port_open", lambda port: bool(calls))
+    monkeypatch.setenv("ULTRON_HUD_PORT", "5173")
+    monkeypatch.delenv("ULTRON_API_PORT", raising=False)
+    for name in ("HUD", "HUD_PORT", "API"):
+        monkeypatch.setattr(d, name, getattr(d, name))
+
+    class Server:
+        def poll(self):
+            return None
+
+    def spawn(name, cmd, out, root):
+        calls.append(cmd)
+        return Server()
+
+    monkeypatch.setattr(d, "_spawn", spawn)
+    assert d.ensure_services() == []
+    assert len(calls) == 1
+    assert calls[0][-5:] == ["serve", "--port", "8003", "--host", "127.0.0.1"]
+    assert d.HUD == "http://127.0.0.1:8003/ultron"
+    monkeypatch.setattr(d, "_is_ultron", lambda port: port == 8003)
+    monkeypatch.setattr(d, "_is_hud", lambda port: True)
+    assert d._find_hud() == 8003
