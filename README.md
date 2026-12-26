@@ -6,6 +6,10 @@
 
 ### One free, open-source assistant for Windows and Android. Ask it anything out loud, or switch on **Pilot** and it uses the mouse or the touchscreen for you.
 
+**Windows x64 Preview 1** · [Download from this fork](https://github.com/AIMRAN-ai/OpenUltron/releases/tag/windows-x64-preview.1) · [Verify and install](packaging/windows/README.md)
+
+Self-signed test build. Windows may show an unknown publisher. Internet required for setup.
+
 > 🎉 **New: Ultron is on your phone.** Ultron for Android 1.0.7 is out as a test version. **[Download the APK and see what's new](https://github.com/codeWithNitish01/OpenUltron/releases/tag/android-v1.0.7-test)**
 
 ### 📖 Setup guides: [💻 PC guide](docs/getting-started/voice-assistant.md) · [📱 Android guide](docs/getting-started/android.md)
