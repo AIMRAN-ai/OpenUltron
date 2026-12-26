@@ -94,7 +94,7 @@ def test_local_uses_ollama_api_chat_and_normalizes_message(
         seen.append((url, json))
         return _FakeResp()
 
-    monkeypatch.setattr(b.httpx, "post", fake_post)
+    monkeypatch.setattr(b._chat_client(), "post", fake_post)
     out = b._local([{"role": "user", "content": "hi"}])
 
     assert len(seen) == 1
@@ -140,7 +140,7 @@ def test_chat_stream_streams_local_tokens_when_omniroute_unreachable(
             return
         raise httpx.ConnectError("connection refused")
 
-    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    monkeypatch.setattr(b._chat_client(), "stream", fake_stream)
     chunks, reply = _exhaust(b._chat_stream([{"role": "user", "content": "hi"}]))
 
     assert seen[0][0] == f"{b.OMNIROUTE}/v1/chat/completions"
@@ -174,7 +174,7 @@ def test_local_stream_updates_brain_when_stream_ends_without_text(
         assert url == f"{b.LOCAL_URL}/api/chat"
         yield _EmptyStreamResp()
 
-    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    monkeypatch.setattr(b._chat_client(), "stream", fake_stream)
     chunks, reply = _exhaust(b._local_stream([{"role": "user", "content": "hi"}]))
 
     assert chunks == []
@@ -226,7 +226,7 @@ def test_omniroute_cooldown_skips_repeat_connect_waits_and_clears_on_recovery(
             raise httpx.ConnectError("connection refused")
         yield _FakeCloudStreamResp()
 
-    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    monkeypatch.setattr(b._chat_client(), "stream", fake_stream)
 
     # First call hits OmniRoute, fails to connect, arms cooldown, and falls back.
     chunks1, reply1 = _exhaust(b._chat_stream([{"role": "user", "content": "one"}]))
@@ -277,7 +277,7 @@ def test_omniroute_cooldown_skips_repeat_connect_waits_and_clears_on_recovery(
         yield _FakeCloudStreamResp()
 
     seen_urls.clear()
-    monkeypatch.setattr(b.httpx, "stream", fake_stream_fallback)
+    monkeypatch.setattr(b._chat_client(), "stream", fake_stream_fallback)
     chunks4, reply4 = _exhaust(
         b._chat_stream([{"role": "user", "content": "four"}], model="some/other-model")
     )
@@ -325,7 +325,7 @@ def test_chat_fallback_respects_omniroute_cooldown_and_resets(
             raise httpx.ConnectError("connection refused")
         return _FakeCloudPostResp()
 
-    monkeypatch.setattr(b.httpx, "post", fake_post)
+    monkeypatch.setattr(b._chat_client(), "post", fake_post)
 
     assert b._chat([{"role": "user", "content": "one"}], False) == {
         "role": "assistant",

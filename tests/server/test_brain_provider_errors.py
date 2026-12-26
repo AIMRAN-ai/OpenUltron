@@ -54,7 +54,7 @@ def cloud(monkeypatch):
             client = httpx.Client(transport=httpx.MockTransport(handler))
             return client.stream(method, url, **kw)
 
-        monkeypatch.setattr(ultron_brain.httpx, "stream", stream)
+        monkeypatch.setattr(ultron_brain._chat_client(), "stream", stream)
         real_sleep = time.sleep
 
         def sleeper(seconds):
@@ -154,8 +154,8 @@ def test_the_local_model_says_it_was_too_slow(monkeypatch):
     def slow(*a, **kw):
         raise httpx.ReadTimeout("timed out")
 
-    monkeypatch.setattr(ultron_brain.httpx, "post", slow)
-    monkeypatch.setattr(ultron_brain.httpx, "stream", slow)
+    monkeypatch.setattr(ultron_brain._chat_client(), "post", slow)
+    monkeypatch.setattr(ultron_brain._chat_client(), "stream", slow)
     with pytest.raises(ultron_brain._NoBrain, match="took too long"):
         ultron_brain._local([])
     with pytest.raises(ultron_brain._NoBrain, match="took too long"):
@@ -172,7 +172,7 @@ def test_a_local_answer_cut_off_halfway_is_not_started_again(monkeypatch):
         transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=_Half()))
     )
     monkeypatch.setattr(
-        ultron_brain.httpx,
+        ultron_brain._chat_client(),
         "stream",
         lambda m, u, timeout=None, **kw: client.stream(m, u, **kw),
     )
@@ -271,7 +271,7 @@ def test_the_non_streamed_brain_skips_omniroute_after_a_closed_port(monkeypatch,
         answer = {"message": {"content": "Hello from here."}}
         return httpx.Response(200, json=answer, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(ultron_brain.httpx, "post", post)
+    monkeypatch.setattr(ultron_brain._chat_client(), "post", post)
     monkeypatch.setattr(ultron_brain, "_endpoint", lambda m: (OMNIROUTE_CHAT, {}, m))
     for _ in range(2):
         ultron_brain._chat([{"role": "user", "content": "hi"}], False)
@@ -282,7 +282,7 @@ def test_the_non_streamed_fallback_names_the_missing_model(monkeypatch):
     def post(url, **kw):
         return httpx.Response(404, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(ultron_brain.httpx, "post", post)
+    monkeypatch.setattr(ultron_brain._chat_client(), "post", post)
     with pytest.raises(ultron_brain._NoLocalModel, match=PULL):
         ultron_brain._local([{"role": "user", "content": "hi"}])
 
@@ -291,7 +291,7 @@ def test_another_local_error_is_not_called_a_missing_model(monkeypatch):
     def post(url, **kw):
         return httpx.Response(500, request=httpx.Request("POST", url))
 
-    monkeypatch.setattr(ultron_brain.httpx, "post", post)
+    monkeypatch.setattr(ultron_brain._chat_client(), "post", post)
     with pytest.raises(httpx.HTTPStatusError):
         ultron_brain._local([{"role": "user", "content": "hi"}])
 

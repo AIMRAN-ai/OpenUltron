@@ -16,6 +16,7 @@ ultron_desktop = pytest.importorskip("ultron.ultron_desktop")
 def _no_hud_browser(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts with no HUD browser of ours open (Linux tracks it)."""
     monkeypatch.setattr(ultron_desktop, "_HUD_PROC", [])
+    monkeypatch.setattr(ultron_desktop, "listening_ports", lambda ports, **kw: ports)
 
 
 def test_ensure_services_starts_hud_with_python_module_not_ultron_exe(
@@ -115,3 +116,23 @@ def test_open_hud_rechecks_window_before_launching_edge(
 
     assert focus_count == 2
     assert calls == []
+
+
+def test_find_hud_verifies_only_listeners(monkeypatch):
+    monkeypatch.delenv("ULTRON_HUD_PORT", raising=False)
+    asked = []
+
+    def listeners(ports, *, wait_s, ipv6):
+        assert ipv6 and wait_s <= 0.25
+        return [p for p in ports if p in (5174, 5181)]
+
+    def check(port):
+        asked.append(port)
+        return port == 5181
+
+    monkeypatch.setattr(ultron_desktop, "listening_ports", listeners)
+    monkeypatch.setattr(ultron_desktop, "_is_hud", check)
+    assert ultron_desktop._find_hud() == 5181
+    assert asked == [5174, 5181]
+    monkeypatch.setenv("ULTRON_HUD_PORT", "5174")
+    assert ultron_desktop._find_hud() is None

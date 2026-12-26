@@ -41,6 +41,7 @@ import numpy as np
 
 from ultron import first_run, voice_id
 from ultron.core.paths import get_config_dir
+from ultron.loopback import listening_ports
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
@@ -160,6 +161,14 @@ def _is_hud(port: int) -> bool:
         )
     except httpx.HTTPError:
         return False
+
+
+def _find_hud() -> int | None:
+    """Probe both loopback families together before asking Vite for its title."""
+    env = os.environ.get("ULTRON_HUD_PORT", "")
+    ports = [int(env)] if env.isdigit() else list(range(5173, 5183))
+    candidates = listening_ports(ports, wait_s=0.1, ipv6=True)
+    return next((port for port in candidates if _is_hud(port)), None)
 
 
 def _pick_port(first: int, ours, env: str) -> int:
@@ -1051,15 +1060,18 @@ def open_hud() -> None:
         try:
             # Wait for Ultron's own HUD. Another app (e.g. a different vite site) may hold
             # the default port, so check the page itself, not just that the port is open.
-            url = HUD
-            for _ in range(120):
-                env = os.environ.get("ULTRON_HUD_PORT", "")
-                ports = [int(env)] if env.isdigit() else range(5173, 5183)
-                port = next((p for p in ports if _is_hud(p)), None)
+            deadline = time.monotonic() + 120
+            delay = 0.1
+            while time.monotonic() < deadline:
+                port = _find_hud()
                 if port:
                     url = f"http://localhost:{port}/ultron?app=1"  # app=1: the page can float
                     break
-                time.sleep(1)
+                time.sleep(delay)
+                delay = min(1.0, delay * 1.5)
+            else:
+                log.error("No verified Ultron window found within two minutes")
+                return
             if _focus_hud():
                 return
             if EDGE:  # fixed exe paths, arg lists, no shell (semgrep false positive)

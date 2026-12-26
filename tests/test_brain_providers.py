@@ -60,7 +60,7 @@ def test_paid_providers_that_refuse_a_temperature_never_get_one(monkeypatch):
         sent.update(kw["json"])
         raise b.httpx.ConnectError("stop here")
 
-    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    monkeypatch.setattr(b._chat_client(), "stream", fake_stream)
     monkeypatch.setattr(b, "_local", lambda *a, **k: {"content": ""}, raising=False)
     for name, key in (("openai", "OPENAI_API_KEY"), ("claude", "ANTHROPIC_API_KEY")):
         sent.clear()
@@ -115,7 +115,7 @@ def test_chat_keeps_reasoning_effort_for_nvidia(monkeypatch):
         seen["body"] = json
         return _Resp({"model": "m", "choices": [{"message": {"content": "ok"}}]})
 
-    monkeypatch.setattr(b.httpx, "post", fake_post)
+    monkeypatch.setattr(b._chat_client(), "post", fake_post)
     out = b._chat([{"role": "user", "content": "hi"}], tools=False)
     assert out["content"] == "ok"
     assert seen["url"].startswith("https://integrate.api.nvidia.com/")
@@ -130,7 +130,7 @@ def test_chat_omits_reasoning_effort_for_other_direct_providers(monkeypatch):
         seen["body"] = json
         return _Resp({"model": "m", "choices": [{"message": {"content": "ok"}}]})
 
-    monkeypatch.setattr(b.httpx, "post", fake_post)
+    monkeypatch.setattr(b._chat_client(), "post", fake_post)
     b._chat([{"role": "user", "content": "hi"}], tools=False)
     assert "reasoning_effort" not in seen["body"]
 
@@ -143,7 +143,7 @@ def test_chat_stream_keeps_reasoning_effort_for_nvidia(monkeypatch):
         seen["body"] = kwargs["json"]
         return _StreamResp()
 
-    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    monkeypatch.setattr(b._chat_client(), "stream", fake_stream)
     gen = b._chat_stream([{"role": "user", "content": "hi"}], own_browser=False)
     chunks = []
     try:
@@ -164,7 +164,7 @@ def test_chat_stream_omits_temperature_for_openai(monkeypatch):
         seen["body"] = kwargs["json"]
         return _StreamResp()
 
-    monkeypatch.setattr(b.httpx, "stream", fake_stream)
+    monkeypatch.setattr(b._chat_client(), "stream", fake_stream)
     list(b._chat_stream([{"role": "user", "content": "hi"}], own_browser=False))
     assert "temperature" not in seen["body"]
     assert "reasoning_effort" not in seen["body"]

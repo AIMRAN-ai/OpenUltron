@@ -67,3 +67,18 @@ def test_reopen_skips_checks(monkeypatch):
     monkeypatch.setattr(launcher, "start_app", lambda: opened.append(True))
     assert launcher.main([]) == 0
     assert opened == [True]
+
+
+def test_dashboard_shares_status_and_refreshes(monkeypatch):
+    from tests.clock_fakes import own_clock
+
+    now = [10.0]
+    own_clock(monkeypatch, codex_cli, monotonic=lambda: now[0])
+    monkeypatch.setattr(codex_cli, "_status_until", 0)
+    monkeypatch.setattr(codex_cli, "_connected", False)
+    checks = iter(["", codex_cli.LOGIN])
+    monkeypatch.setattr(codex_cli, "status", lambda: next(checks))
+    assert codex_cli.connected()
+    assert codex_cli.connected()
+    now[0] += 6
+    assert not codex_cli.connected()

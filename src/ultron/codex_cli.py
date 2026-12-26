@@ -5,6 +5,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -84,11 +86,29 @@ def status() -> str:
     return LOGIN
 
 
+_STATUS_LOCK = threading.Lock()
+_status_until = 0.0
+_connected = False
+
+
+def connected() -> bool:
+    """Coalesce dashboard probes only. Login and actual turns always use the CLI."""
+    global _status_until, _connected
+    with _STATUS_LOCK:
+        if time.monotonic() >= _status_until:
+            _connected = not status()
+            _status_until = time.monotonic() + 5
+        return _connected
+
+
 def connect() -> None:
     error = status()
     if error == LOGIN:
         _run("login", interactive=True, timeout=300)
         error = status()
+    global _status_until
+    with _STATUS_LOCK:
+        _status_until = 0.0
     if error:
         raise RuntimeError(error)
 

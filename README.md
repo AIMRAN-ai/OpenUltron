@@ -64,6 +64,9 @@ uses a new ephemeral, read-only CLI session and displays the completed
 answer at once. It does not sync ChatGPT history or give Codex Ultron's
 desktop tools. Vision and other integrations keep their own settings.
 If Codex fails, Ultron can try the configured local Ollama model.
+When Codex is selected, Pilot uses the local Ollama model for desktop actions.
+Run `python scripts/benchmark_desktop.py` with Ultron closed in the desktop
+environment to measure local HTTP overhead and window discovery.
 
 ---
 

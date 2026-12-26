@@ -55,7 +55,7 @@ def ai(monkeypatch):
 
         yield NS(raise_for_status=raise_for_status, iter_lines=lines)
 
-    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(b._chat_client(), "stream", stream)
     # OmniRoute's own URL: which endpoint failed decides the wording, and a plain
     # 127.0.0.1 would take the "a provider answered" branch every time.
     chat = f"{b.OMNIROUTE}/v1/chat/completions"
@@ -175,3 +175,11 @@ def test_an_unreachable_cloud_keeps_the_missing_model_message(ai, monkeypatch):
     ai.status[b.LOCAL_MODEL] = 404
     with pytest.raises(b._NoBrain, match="offline model isn't installed"):
         list(pm._stream([]))
+
+
+def test_text_only_codex_skips_http_for_pilot(monkeypatch):
+    monkeypatch.setenv("ULTRON_PROVIDER", "codex")
+    monkeypatch.setattr(b, "_local_stream", lambda messages: iter(["local"]))
+    monkeypatch.setattr(b, "_endpoint", lambda _: pytest.fail("no HTTP endpoint"))
+    monkeypatch.setattr(pm, "_status", lambda _: None)
+    assert list(pm._stream([])) == ["local"]
