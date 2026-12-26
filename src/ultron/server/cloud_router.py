@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 import httpx
 
+from ultron import keyfile
 from ultron.core.paths import get_config_dir
 from ultron.core.types import Message
 from ultron.first_run import ollama_host
@@ -47,7 +48,7 @@ def _load_keys() -> dict[str, str]:
     keys: dict[str, str] = {}
     # File first, then fall back to process environment
     if _CLOUD_ENV_FILE.exists():
-        for raw in _CLOUD_ENV_FILE.read_text(encoding="utf-8").splitlines():
+        for raw in keyfile.read_text(_CLOUD_ENV_FILE).splitlines():
             line = raw.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)

@@ -17,6 +17,7 @@ import ctypes
 import ctypes.wintypes as w
 import functools
 import math
+import os
 import re
 import sys
 import time
@@ -25,6 +26,7 @@ from typing import Any, NamedTuple
 import psutil
 
 from ultron.server import screen_text
+from ultron.server.private_input import FIELD, HANDOFF, clipboard_shortcut, sensitive
 
 TOOLS = [
     {
@@ -289,7 +291,10 @@ def focus(hwnd: int) -> bool:
     finally:
         for t in {fg_thread, target_thread} - {me}:
             _user32.AttachThreadInput(me, t, False)
-    time.sleep(0.15)
+    for delay in (0.01, 0.04, 0.10):
+        if _user32.GetForegroundWindow() == hwnd:
+            return True
+        time.sleep(delay)
     if _user32.GetForegroundWindow() != hwnd:  # last resort: the Alt-tap unlock
         _user32.keybd_event(0x12, 0, 0, 0)
         _user32.keybd_event(0x12, 0, 2, 0)
@@ -418,7 +423,9 @@ def drag(start: tuple[int, int], end: tuple[int, int]) -> None:
         _user32.mouse_event(0x0004, 0, 0, 0, 0)
 
 
-def type_text(text: str, newline: str = "enter") -> None:
+def type_text(
+    text: str, newline: str = "enter", *, expected_hwnd: int | None = None
+) -> None:
     """Type any Unicode text with real key events (no clipboard involved).
     *newline* is the key a line break becomes: shift+enter where Enter would send."""
 
@@ -440,14 +447,21 @@ def type_text(text: str, newline: str = "enter") -> None:
     for ch in text:
         if HALT():
             return
+        if expected_hwnd is not None and _user32.GetForegroundWindow() != expected_hwnd:
+            raise RuntimeError("Window focus changed while typing")
         if GLIDE:  # Pilot's chip shows the text as it goes in
             CURSOR.update(state="typing", typed=CURSOR["typed"] + ch)
         if ch == "\n":
             press(newline)
             continue
-        for flags in (0x0004, 0x0004 | 0x0002):  # KEYEVENTF_UNICODE (+ KEYUP)
-            inp = INPUT(type=1, u=_U(ki=KEYBDINPUT(0, ord(ch), flags, 0, None)))
-            _user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+        # KEYEVENTF_UNICODE takes UTF-16 code units, including surrogate pairs.
+        encoded = ch.encode("utf-16-le")
+        for i in range(0, len(encoded), 2):
+            unit = int.from_bytes(encoded[i : i + 2], "little")
+            for flags in (0x0004, 0x0006):
+                inp = INPUT(type=1, u=_U(ki=KEYBDINPUT(0, unit, flags, 0, None)))
+                if not _user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)):
+                    raise RuntimeError("Windows rejected keyboard input")
         # Windows 11 Notepad reads these late: at 5 ms letters repeated and went missing
         time.sleep(0.02)
 
@@ -691,14 +705,16 @@ _TTL_S = 15
 _PROPS = (30005, 30003, 30001, 30022, 30019, 30004)
 
 
-def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]:
+def _snapshot(
+    win: Any, fresh: bool = False, unnamed: bool = False, texts: list[str] | None = None
+) -> list[_El]:
     """The window's items, page first. *unnamed* also keeps clickable controls with no
     name (icon buttons) for the marks drawn on a screenshot; that read isn't cached."""
     from uiautomation import uiautomation as U
 
     hwnd, now = win.NativeWindowHandle, time.monotonic()
     hit = _CACHE.get(hwnd)
-    if hit and not fresh and not unnamed and now - hit[0] < _TTL_S:
+    if texts is None and hit and not fresh and not unnamed and now - hit[0] < _TTL_S:
         return hit[1]
     iu = U._AutomationClient.instance().IUIAutomation
     req = iu.CreateCacheRequest()
@@ -729,7 +745,28 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
                 and box.top <= (r.top + r.bottom) // 2 <= box.bottom
             )
             in_page = in_page or (kind == "DocumentControl" and on_screen)
+            # Never retain names or children of password controls, even unnamed ones.
+            if e.CachedIsPassword:
+                _CACHE.pop(hwnd, None)
+                _SHOWN.pop(hwnd, None)
+                if texts is not None:
+                    texts.clear()
+                return [_El("Password", "Edit", 0, 0, True)]
             name, local = e.CachedName or "", e.CachedLocalizedControlType or ""
+            if (
+                texts is not None
+                and not browser
+                and on_screen
+                and kind == "TextControl"
+                and len(texts) < 15
+            ):
+                label = name.strip()
+                if (
+                    len(label) <= 120
+                    and any(c.isalnum() for c in label)
+                    and label not in texts
+                ):
+                    texts.append(label)
             if (
                 not name
                 and kind == "GroupControl"
@@ -752,7 +789,7 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
                     "Heading" if heading else kind.removesuffix("Control"),
                     (r.left + r.right) // 2,
                     (r.top + r.bottom) // 2,
-                    kind == "EditControl" and bool(e.CachedIsPassword),
+                    False,
                     r.right - r.left,
                     r.bottom - r.top,
                 )
@@ -768,37 +805,25 @@ def _snapshot(win: Any, fresh: bool = False, unnamed: bool = False) -> list[_El]
                     (kids.GetElement(i), in_page)
                     for i in range(kids.Length - 1, -1, -1)
                 ]
-    except Exception:  # noqa: BLE001, S110 - partial is better than nothing
-        pass
+    except Exception:
+        # A partial tree may be missing the very field that marks a private form.
+        _CACHE.pop(hwnd, None)
+        _SHOWN.pop(hwnd, None)
+        if texts is not None:
+            texts.clear()
+        return [_El("Unavailable", "Edit", 0, 0, True)]
     els = web + els
     if not unnamed:
         _CACHE[hwnd] = (now, els)
     return els
 
 
-def _texts(win: Any, limit: int = 15) -> list[str]:
-    """Short text the window shows (Calculator's "Display is 42", a dialog's message):
-    the controls list only has things to click, so results would be invisible."""
-    import uiautomation as auto
-
-    if (
-        win.ClassName == "Chrome_WidgetWin_1"
-    ):  # a browser page: the browser tools read it
-        return []
-    out: list[str] = []
-    # ponytail: an uncached walk, capped at 400 controls; cache it if big windows lag
-    for n, (c, _depth) in enumerate(auto.WalkControl(win, maxDepth=15)):
-        if n > 400 or len(out) >= limit:
-            break
-        name = (c.Name or "").strip()
-        if (
-            c.ControlTypeName == "TextControl"
-            and len(name) <= 120
-            and any(ch.isalnum() for ch in name)  # not an icon glyph
-            and name not in out
-        ):
-            out.append(name)
-    return out
+def _private_window(win: Any) -> bool:
+    return bool(FIELD.search(win.Name or "")) or getattr(win, "ClassName", "") in {
+        "ConsoleWindowClass",
+        "CASCADIA_HOSTING_WINDOW_CLASS",
+        "Credential Dialog Xaml Host",
+    }
 
 
 def _elements(win: Any, limit: int = 120) -> list[_El]:
@@ -854,9 +879,12 @@ def _locate(win: Any, target: str) -> tuple[int, int] | None:
 
     from ultron.server import vision_mode
 
-    marks = [
-        e for e in _snapshot(win, fresh=True, unnamed=True) if e.type != "Heading"
-    ][:150]
+    if os.environ.get("ULTRON_ALLOW_SCREEN_AI") != "1":
+        return None
+    controls = _snapshot(win, fresh=True, unnamed=True)
+    if any(e.password or FIELD.search(e.name) for e in controls):
+        return None
+    marks = [e for e in controls if e.type != "Heading"][:150]
     if not marks:  # nothing to put a number on, so the picture stays on this PC
         return None
     shot = _picture(win)
@@ -929,7 +957,8 @@ def _spot(
     is not a tuple says why not, and goes back to the model as it is.
     Written words first (read on this PC), then the numbered picture."""
     lines, left, top = read or _read(win)
-    lines = lines or []
+    if lines is None or screen_text.asks_for_secret(lines):
+        return HANDOFF
     hits = screen_text.find(lines, target)
     if hits:
         if isinstance(nth, int) and 1 <= nth <= len(hits):
@@ -944,10 +973,8 @@ def _spot(
             }
         x, y, line = hits[0]
         return left + x, top + y, line
-    if any(
-        e.password for e in _snapshot(win, fresh=True)
-    ) or screen_text.asks_for_secret(lines):
-        return "A password field is on screen, so I won't send a picture of it. Click it yourself."
+    if any(e.password for e in _snapshot(win, fresh=True)):
+        return HANDOFF
     at = _locate(win, target)
     if at is None:
         return f"I looked but couldn't see “{target}” in {win.Name}."
@@ -1130,6 +1157,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         app = str(args.get("app", "") or "")
         if name == "desktop_keys":
             combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
+            if clipboard_shortcut(combo):
+                return HANDOFF
             if _risky_combo(combo):
                 return {
                     "confirm": f"I'm about to press {combo} in {app or 'the active window'}. That can close or delete "
@@ -1154,11 +1183,24 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         if win is None:
             return f"I can't see a window for {app}. Is it open?"
 
+        if _private_window(win):
+            return HANDOFF
         if name == "desktop_elements":
-            shown = _SHOWN[win.NativeWindowHandle] = _elements(win)
+            # Collect text and controls from the same cached COM tree.
+            texts: list[str] = []
+            controls = _snapshot(win, fresh=True, texts=texts)
+            if (
+                any(e.password or FIELD.search(e.name) for e in controls)
+                or any(FIELD.search(t) for t in texts)
+                or sensitive("\n".join([win.Name, *texts, *(e.name for e in controls)]))
+            ):
+                _SHOWN.pop(win.NativeWindowHandle, None)
+                _CACHE.pop(win.NativeWindowHandle, None)
+                return HANDOFF
+            shown = _SHOWN[win.NativeWindowHandle] = controls[:120]
             items = [f"#{i} {e.type} {e.name[:60]}" for i, e in enumerate(shown, 1)]
             page = {"window": win.Name, "elements": items}
-            if texts := _texts(win):
+            if texts:
                 page["text"] = texts
             return {"page": page}  # untrusted, like a web page
 
@@ -1176,6 +1218,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     f"I couldn't find “{target}” in {win.Name}. Try desktop_elements to see "
                     "what's there, or desktop_point to find it by sight."
                 )
+            if ctrl.password or FIELD.search(ctrl.name):
+                return HANDOFF
             payload = {
                 "name": ctrl.name,
                 "app": app,
@@ -1205,6 +1249,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 str(args.get("text", ""))[:2000],
                 str(args.get("field", "") or "").strip(),
             )
+            if sensitive(text) or FIELD.search(field):
+                return HANDOFF
             if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):
                 return "I don't type passwords, PINs, codes or card numbers. Please type that yourself."
             if args.get("id") is not None:
@@ -1217,16 +1263,19 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             if field:
                 if ctrl is None:
                     return f"I couldn't find a field called {field} in {win.Name}."
-                if ctrl.password:
+                if ctrl.password or FIELD.search(ctrl.name):
                     return "That's a password field, so I won't type into it. Please type it yourself."
-                focus(win.NativeWindowHandle)
+                if not focus(win.NativeWindowHandle):
+                    return "Windows wouldn't let me focus the target."
                 aim(ctrl)
                 click_at(ctrl.x, ctrl.y)
             elif not focus(win.NativeWindowHandle):
                 return f"Windows wouldn't let me focus {win.Name}."
             focused = auto.GetFocusedControl()
-            if focused is not None and getattr(focused, "IsPassword", False):
-                return "The focused field is a password field, so I won't type into it."
+            if focused is None or FIELD.search(getattr(focused, "Name", "") or ""):
+                return HANDOFF
+            if getattr(focused, "IsPassword", False):
+                return HANDOFF
             if GLIDE and not field and focused is not None:  # Pilot: fly to the field
                 r = focused.BoundingRectangle
                 if r.right > r.left:
@@ -1242,20 +1291,26 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                     aim(el)
                     _glide(el.x, el.y)
             items = _snapshot(win, fresh=True)
-            if any(e.password for e in items):
-                return "A password field is on screen, so I won't type. Please type it yourself."
+            if any(e.password or FIELD.search(e.name) for e in items):
+                return HANDOFF
             if not any(e.type in _TEXT_BOXES for e in items):
                 # no text boxes to ask Windows about: read the labels instead
                 lines = _read(win)[0]
                 if lines is None or screen_text.asks_for_secret(lines):
-                    return (
-                        "I can't rule out a password field in this window, so I won't "
-                        "type. Please type it yourself."
-                    )
+                    return HANDOFF
             # A line break must not send a half-typed message: where Enter sends,
             # break lines with Shift+Enter (a new line in chats, X and comment boxes).
             newline = "shift+enter" if "\n" in text and _enter_sends(win) else "enter"
-            type_text(text, newline=newline)
+            # Reading labels and moving the cursor can take time. Check again
+            # before the first character and stop on a foreground change.
+            current = auto.GetFocusedControl()
+            if (
+                current is None
+                or current.IsPassword
+                or FIELD.search(current.Name or "")
+            ):
+                return HANDOFF
+            type_text(text, newline=newline, expected_hwnd=win.NativeWindowHandle)
             return f"Typed into {field or win.Name}."
 
     return f"Unknown desktop tool {name}"
@@ -1266,9 +1321,20 @@ def execute(action: str, args: dict[str, Any]) -> str:
 
     with auto.UIAutomationInitializerInThread():
         win = _window(args.get("app", ""))
+        if win is not None and _private_window(win):
+            return HANDOFF
         if action == "keys":
-            if win is not None and not focus(win.NativeWindowHandle):
+            if win is None or clipboard_shortcut(args["keys"]):
+                return HANDOFF
+            if not focus(win.NativeWindowHandle):
                 return f"Windows wouldn't let me focus {win.Name}."
+            focused = auto.GetFocusedControl()
+            if (
+                focused is None
+                or getattr(focused, "IsPassword", False)
+                or FIELD.search(getattr(focused, "Name", "") or "")
+            ):
+                return HANDOFF
             press(args["keys"])
             return f"Pressed {args['keys']}" + (
                 f" in {win.Name}." if win is not None else "."
@@ -1299,7 +1365,10 @@ def execute(action: str, args: dict[str, Any]) -> str:
             # which took ~0.8 s a click.
             before = [] if GLIDE else [e.name for e in _snapshot(win)]
             dialogs = _dialogs(win)
-            focus(win.NativeWindowHandle)
+            if ctrl.password or FIELD.search(ctrl.name):
+                return HANDOFF
+            if not focus(win.NativeWindowHandle):
+                return "Windows wouldn't let me focus the target."
             click_at(
                 ctrl.x,
                 ctrl.y,
@@ -1310,8 +1379,11 @@ def execute(action: str, args: dict[str, Any]) -> str:
             # that did nothing. Look a few times: GitHub swaps pages after ~1-2 s.
             # ponytail: a page slower than 2.5 s reads as unchanged.
             changed = False
-            for _ in range(0 if GLIDE else 5):
-                time.sleep(0.5)
+            # Check responsive apps early while preserving the 2.5 s slow-page budget.
+            for delay in () if GLIDE else (0.08, 0.17, 0.35, 0.70, 1.20):
+                if HALT():
+                    break
+                time.sleep(delay)
                 changed = [e.name for e in _snapshot(win, fresh=True)] != before
                 if changed:
                     break

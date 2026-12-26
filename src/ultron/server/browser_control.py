@@ -23,6 +23,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from ultron.core.paths import get_config_dir
+from ultron.server.private_input import FIELD, HANDOFF, sensitive
 
 PROFILE_DIR = get_config_dir() / "ultron-edge-profile"
 
@@ -326,6 +327,16 @@ def _locate(page: Any, text: str) -> Any:
 # -- tools ------------------------------------------------------------------------
 
 
+def _private_form(page: Any) -> bool:
+    # Include hosted payment fields inside cross-origin frames.
+    selector = (
+        'input[type=password]:visible, input[autocomplete^="cc-" i]:visible, '
+        'input[autocomplete="one-time-code" i]:visible, input[name*="cvv" i]:visible, '
+        'input[name*="cardnumber" i]:visible, input[autocomplete$="password" i]:visible'
+    )
+    return any(frame.locator(selector).count() for frame in page.frames)
+
+
 def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "browser_open":
         raw = str(args.get("url", "")).strip()[:500]
@@ -333,6 +344,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         host = urlparse(url).hostname or ""
         if urlparse(url).scheme not in ("http", "https") or not host:
             return "That isn't a web address I can open."
+        if sensitive(url):
+            return HANDOFF
         if not _named_by_user(host, said):
             return {
                 "confirm": f"I'd like to open {host} in the Ultron browser. Say yes to open it, or cancel.",
@@ -343,8 +356,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
     if name == "browser_read":
 
-        def read(w: _Worker) -> dict[str, Any]:
+        def read(w: _Worker) -> dict[str, Any] | str:
             page = w._page()
+            if _private_form(page):
+                return HANDOFF
             text = (
                 page.inner_text("body", timeout=10000)
                 if page.url != "about:blank"
@@ -363,7 +378,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 "clickable": list(dict.fromkeys(clickable)),
             }
 
-        return {"page": _w().call(read)}
+        data = _w().call(read)
+        return HANDOFF if data == HANDOFF else {"page": data}
 
     if name == "browser_click":
         target = str(args.get("text", "")).strip()[:100]
@@ -388,6 +404,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
         def type_(w: _Worker) -> str:
             page = w._page()
+            if sensitive(text) or FIELD.search(field) or _private_form(page):
+                return HANDOFF
             pat = re.compile(re.escape(field), re.I)
             loc = None
             for cand in (
@@ -406,6 +424,14 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
                 r"pass(word|code)|\bpin\b|otp|cvv", field, re.I
             ):
                 return "I don't type passwords, PINs or codes. Please type that one yourself in the Ultron browser."
+            for attr in ("name", "placeholder", "aria-label", "id", "autocomplete"):
+                label = (
+                    (loc.get_attribute(attr) or "").replace("_", " ").replace("-", " ")
+                )
+                if FIELD.search(label) or re.search(
+                    r"\b(?:pin|cc |cardnumber)", label, re.I
+                ):
+                    return HANDOFF
             loc.fill(text)
             if args.get("press_enter"):
                 loc.press("Enter")
@@ -428,7 +454,11 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             "arrowright": "ArrowRight",
         }.get(key, key.capitalize())
         return _w().call(
-            lambda w: (w._page().keyboard.press(canon), f"Pressed {canon}.")[1]
+            lambda w: (
+                HANDOFF
+                if _private_form(w._page())
+                else (w._page().keyboard.press(canon), f"Pressed {canon}.")[1]
+            )
         )
 
     if name == "browser_devtools":
@@ -452,6 +482,8 @@ def execute(action: str, args: dict[str, Any]) -> str:
 
         def click(w: _Worker) -> str:
             page = w._page()
+            if _private_form(page):
+                return HANDOFF
             loc = _locate(page, args["text"])
             if loc is None:
                 return f"I couldn't find “{args['text']}” on this page."

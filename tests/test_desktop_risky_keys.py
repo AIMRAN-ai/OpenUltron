@@ -77,3 +77,44 @@ def test_harmless_combos_run_directly(combo):
 
 def test_every_listed_risky_key_is_still_risky():
     assert all(d._risky_combo(k) for k in d._RISKY_KEYS)
+
+
+def test_focus_loss_stops_before_next_character(monkeypatch):
+    sent = []
+    handles = iter([1, 2])
+    user = types.SimpleNamespace(
+        GetForegroundWindow=lambda: next(handles),
+        SendInput=lambda *args: sent.append(args) or 1,
+    )
+    monkeypatch.setattr(d, "_user32", user)
+    with pytest.raises(RuntimeError, match="focus changed"):
+        d.type_text("ab", expected_hwnd=1)
+    assert len(sent) == 2  # only the down/up pair for a
+
+
+def test_private_desktop_does_not_read_or_publish_controls(monkeypatch):
+    import contextlib
+
+    auto = types.SimpleNamespace(UIAutomationInitializerInThread=contextlib.nullcontext)
+    monkeypatch.setitem(sys.modules, "uiautomation", auto)
+    win = types.SimpleNamespace(Name="Windows Security", NativeWindowHandle=1)
+    monkeypatch.setattr(d, "_window", lambda app: win)
+    monkeypatch.setattr(
+        d, "_snapshot", lambda *a, **kw: pytest.fail("read credentials")
+    )
+    assert d.run("desktop_elements", {}, "") == d.HANDOFF
+    assert d.run("desktop_keys", {"keys": "ctrl+v"}, "") == d.HANDOFF
+
+
+def test_lost_focus_never_clicks(monkeypatch):
+    import contextlib
+
+    auto = types.SimpleNamespace(UIAutomationInitializerInThread=contextlib.nullcontext)
+    monkeypatch.setitem(sys.modules, "uiautomation", auto)
+    win = types.SimpleNamespace(Name="Editor", NativeWindowHandle=1)
+    monkeypatch.setattr(d, "_window", lambda app: win)
+    monkeypatch.setattr(d, "focus", lambda hwnd: False)
+    monkeypatch.setattr(d, "_snapshot", lambda *a: [])
+    monkeypatch.setattr(d, "_dialogs", lambda w: set())
+    monkeypatch.setattr(d, "click_at", lambda *a, **kw: pytest.fail("clicked"))
+    assert "focus" in d.execute("click", {"name": "File", "at": [1, 1]})

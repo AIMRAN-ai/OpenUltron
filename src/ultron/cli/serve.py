@@ -189,10 +189,11 @@ def _resolve_server_model(
 
 def _load_cloud_env() -> None:
     """cloud-keys.env into the environment; what is already set there wins."""
+    from ultron import keyfile
     from ultron.core.paths import get_config_dir
 
     try:
-        text = (get_config_dir() / "cloud-keys.env").read_text(encoding="utf-8-sig")
+        text = keyfile.read_text((get_config_dir() / "cloud-keys.env"))
     except OSError:
         return
     for line in text.splitlines():

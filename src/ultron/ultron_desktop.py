@@ -39,9 +39,10 @@ from urllib.parse import urlparse
 import httpx
 import numpy as np
 
-from ultron import first_run, voice_id
+from ultron import first_run, keyfile, voice_id
 from ultron.core.paths import get_config_dir
 from ultron.loopback import listening_ports
+from ultron.server.private_input import HANDOFF, sensitive
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
@@ -66,7 +67,8 @@ log = logging.getLogger("ultron.desktop")
 _DEFAULTS = {
     "listening": True,
     "ollama_autostart": False,
-    "private_voice": False,
+    "private_voice": IS_WIN,
+    "offline_voice": "",
     "mic": "",
     "voice": "",  # "" = Ultron voice
     "wake_threshold": 0.5,
@@ -97,8 +99,6 @@ _VIRTUAL = re.compile(
 def load_settings() -> dict:
     try:
         s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
-        if s["voice"] == "en-GB-RyanNeural":  # the old Ultron voice -> Ultron's
-            s["voice"] = ""
         return s
     except (OSError, ValueError):
         return dict(_DEFAULTS)
@@ -119,10 +119,16 @@ def load_env() -> None:
         os.environ.setdefault(k, v)
     os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
     try:
-        for line in KEYS.read_text(encoding="utf-8-sig").splitlines():
+        for line in keyfile.read_text(KEYS).splitlines():
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
+                # The API server reads its own settings. Do not pass decrypted
+                # provider or mail credentials to Edge, Vite or sibling services.
+                if IS_WIN and k.strip().upper().endswith(
+                    ("_KEY", "_SECRET", "_PASSWORD", "_TOKEN", "_ICS")
+                ):
+                    continue
                 if v.strip():
                     os.environ[k.strip()] = v.strip()
     except OSError:
@@ -498,6 +504,33 @@ def is_barge_in(heard: str, said: list[str]) -> bool:
     return len(words) >= 3 and sum(w in spoken for w in words) < 0.3 * len(words)
 
 
+ONLINE_VOICES = {
+    "Ultron": "",
+    "Aria · US": "en-US-AriaNeural",
+    "Guy · US": "en-US-GuyNeural",
+    "Sonia · UK": "en-GB-SoniaNeural",
+    "Ryan · UK": "en-GB-RyanNeural",
+    "Neerja · India": "en-IN-NeerjaNeural",
+    "Prabhat · India": "en-IN-PrabhatNeural",
+    "Natasha · Australia": "en-AU-NatashaNeural",
+    "William · Australia": "en-AU-WilliamNeural",
+}
+
+
+def _offline_voices() -> dict[str, str]:
+    """Enumerate installed SAPI names without sharing COM objects across threads."""
+    choices = {"System default": ""}
+    if IS_WIN:
+        try:
+            import win32com.client
+
+            for token in win32com.client.Dispatch("SAPI.SpVoice").GetVoices():
+                choices[token.GetDescription()] = token.Id
+        except Exception:
+            log.warning("Unable to list installed voices. Using the system default.")
+    return choices
+
+
 class Mouth:
     """Speaks sentences in order on its own thread; stop() cuts it off at once."""
 
@@ -513,14 +546,15 @@ class Mouth:
         self._sapi = None
         from ultron import ultron_voice
 
-        ultron_voice.warm()  # so the first reply isn't held up by scipy's import
+        if not self.s["private_voice"]:
+            ultron_voice.warm()
         threading.Thread(target=self._synth, daemon=True, name="ultron-voice").start()
         threading.Thread(target=self._loop, daemon=True, name="ultron-mouth").start()
 
     def say(self, text: str) -> None:
         # A letter or digit in any script: Russian or Hindi replies were dropped (#160).
         if re.search(r"[^\W_]", text):
-            self.q.put((self.gen, text))
+            self.q.put((self.gen, HANDOFF if sensitive(text) else text))
 
     def stop(self) -> None:
         import sounddevice as sd
@@ -564,9 +598,18 @@ class Mouth:
             return
         import comtypes.client
 
-        if self._sapi is None:
+        wanted = self.s.get("offline_voice", "")
+        if self._sapi is None or getattr(self, "_selected_voice", "") != wanted:
             self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
-        self._sapi.Speak(text, 1)  # async
+            if wanted:
+                voices = self._sapi.GetVoices()
+                for i in range(voices.Count):
+                    token = voices.Item(i)
+                    if token.Id == wanted:
+                        self._sapi.Voice = token
+                        break
+            self._selected_voice = wanted
+        self._sapi.Speak(text, 1 | 16)  # async, literal text (never interpret XML)
         while gen == self.gen and not self._sapi.WaitUntilDone(100):
             pass
 
@@ -651,6 +694,9 @@ class Brain:
         return f"{cls.SYSTEM} Always reply in {reply_language}, whatever language the request is in."
 
     def ask(self, text: str, on_text=None) -> str:
+        if sensitive(text):
+            self.mouth.say(HANDOFF)
+            return HANDOFF
         self.history.append({"role": "user", "content": text})
         messages = [
             {"role": "system", "content": self.system_prompt()},
@@ -775,7 +821,6 @@ class Ears:
             without_timestamps=True,
         )
         heard = " ".join(seg.text for seg in segs)
-        log.info("Burst: %r", heard.strip()[:80])
         return heard
 
     def run(self) -> None:
@@ -920,7 +965,10 @@ class Ears:
         )
         text = " ".join(seg.text for seg in segs).strip()
         text = _WAKE_PREFIX.sub("", text).strip()
-        log.info("Heard: %s", text[:200])
+        if sensitive(text):
+            self.app.mouth.say(HANDOFF)
+            self.app.conversing = False
+            return
         if not text or _HALLUCINATION.match(text):
             if wake_word:
                 self.app.mouth.say("Yes, sir?")
@@ -1531,6 +1579,20 @@ class UltronApp:
 
         return fn
 
+    def _select_voice(self, voice: str, offline: bool):
+        def select(_icon, _item):
+            self.mouth.stop()
+            self.s["private_voice"] = offline
+            self.s["offline_voice" if offline else "voice"] = voice
+            save_settings(self.s)
+            self.mouth.say(
+                "This is your offline voice."
+                if offline
+                else "This is your online voice."
+            )
+
+        return select
+
     def _set_mic(self, name: str):
         def fn(_icon, _item):
             self.s["mic"] = name
@@ -1552,6 +1614,24 @@ class UltronApp:
             )
             for n in list_mics()
         ]
+
+        def voices(choices, offline):
+            key = "offline_voice" if offline else "voice"
+            return pystray.Menu(
+                *[
+                    Item(
+                        label,
+                        self._select_voice(voice, offline),
+                        checked=lambda _i, v=voice: (
+                            self.s["private_voice"] == offline
+                            and self.s.get(key, "") == v
+                        ),
+                        radio=True,
+                    )
+                    for label, voice in choices.items()
+                ]
+            )
+
         return pystray.Menu(
             Item("Open Ultron", lambda *_: open_hud(), default=True),
             Item(
@@ -1565,7 +1645,7 @@ class UltronApp:
                 checked=lambda _i: self.s["listening"],
             ),
             Item(
-                "Private voice (offline, robotic)",
+                "Private voice (offline)",
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
             ),
@@ -1574,6 +1654,8 @@ class UltronApp:
                 lambda *_: None,
                 enabled=False,
             ),
+            Item("Offline voice", voices(_offline_voices(), True)),
+            Item("Online voice (Microsoft)", voices(ONLINE_VOICES, False)),
             Item("Microphone", pystray.Menu(*mics)),
             Item(
                 "Start with Windows" if IS_WIN else "Start at login",

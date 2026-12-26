@@ -55,3 +55,28 @@ def test_mouth_speaks_sentences_in_any_script(text, spoken):
     mouth.q, mouth.gen = ultron_desktop.queue.Queue(), 0
     mouth.say(text)
     assert (not mouth.q.empty()) == spoken
+
+
+def test_voice_menu_stops_old_audio_and_keeps_offline_choice(monkeypatch):
+    from types import SimpleNamespace
+
+    saved, events = {}, []
+    monkeypatch.setattr(ultron_desktop, "save_settings", saved.update)
+    app = ultron_desktop.UltronApp.__new__(ultron_desktop.UltronApp)
+    app.s = {}
+    app.mouth = SimpleNamespace(stop=lambda: events.append("stop"), say=events.append)
+    app._select_voice("local-token", True)(None, None)
+    assert events[0] == "stop"
+    assert saved["private_voice"] and saved["offline_voice"] == "local-token"
+    app._select_voice("en-GB-RyanNeural", False)(None, None)
+    assert not saved["private_voice"] and saved["offline_voice"] == "local-token"
+
+
+def test_secret_does_not_enter_voice_history():
+    from types import SimpleNamespace
+
+    spoken = []
+    brain = ultron_desktop.Brain(SimpleNamespace(say=spoken.append))
+    brain.ask("My PIN is 4321")
+    assert brain.history == []
+    assert spoken and "4321" not in spoken[0]

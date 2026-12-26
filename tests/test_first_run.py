@@ -126,7 +126,8 @@ def test_rerun_keeps_current_values_on_enter(home):
     values, ask = run("", "", "", *OLLAMA_OK, "n", "", first_time=False)
     assert values["ULTRON_PROVIDER"] == "gemini"
     assert values["GEMINI_API_KEY"] == "g" * 20
-    assert any("Enter keeps ...gggg" in q for q in ask.asked)
+    assert any("Enter keeps ********" in q for q in ask.asked)
+    assert not any("gggg" in q for q in ask.asked)
 
 
 def test_extras():
@@ -142,7 +143,7 @@ def test_declining_to_save():
 
 def test_file_has_every_setting_and_keeps_unknown_ones(home):
     path = first_run.write_keys({"NVIDIA_API_KEY": "abc", "MY_OWN": "x=1"})
-    text = path.read_text(encoding="utf-8")
+    text = first_run.keyfile.read_text(path)
     for _, key_name, _ in PROVIDERS.values():
         assert f"\n{key_name}=" in text
     assert "\nULTRON_PROVIDER=\n" in text
@@ -210,7 +211,8 @@ def test_saved_passwords_never_show_in_the_setup_window(home):
     screen = "\n".join(ask.asked + shown_lines)
     for secret_part in ("abcd", "mnop", "AAbb", "IIjj", "123456789", "nvapi"):
         assert secret_part not in screen
-    assert "NVIDIA_API_KEY = ...9876" in screen  # a key: only its last 4
+    assert "NVIDIA_API_KEY = ********" in screen
+    assert "9876" not in screen
 
 
 # -- local AI (Ollama) --------------------------------------------------------------

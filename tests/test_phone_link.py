@@ -99,6 +99,7 @@ def test_ai_keys_go_only_to_the_paired_phone(client, tmp_path, monkeypatch):
     evil = {**good, "origin": "https://evil.example"}
     assert client.get(url, headers=evil).status_code == 403
 
+    monkeypatch.setenv("ULTRON_ALLOW_PHONE_KEYS", "1")
     r = client.get(url, headers=good)
     free = {"nvidia": "nv-1", "openrouter": "or-1", "google": "gem-1"}
     # Paid keys stay off the phone by default until requested with paid=1.
@@ -206,3 +207,17 @@ def test_tailscale_wants_a_click_or_is_missing(monkeypatch, tmp_path):
     assert phone_link.serve(8000) == {"state": "manual"}
     phone_link.pair()
     phone_link.unpair()
+
+
+def test_windows_pairing_does_not_export_credentials_by_default(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from ultron.server import ultron_brain
+
+    monkeypatch.setattr(ultron_brain, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.delenv("ULTRON_ALLOW_PHONE_KEYS", raising=False)
+    key = client.post("/v1/ultron/phone", headers=LOCAL).json()["key"]
+    response = client.get(
+        "/v1/ultron/phone/keys?paid=1", headers={**PHONE, "x-ultron-phone": key}
+    )
+    assert response.status_code == 403

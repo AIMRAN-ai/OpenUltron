@@ -16,6 +16,7 @@ import getpass
 import json
 import os
 import shutil
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from ultron import keyfile
 from ultron.core.paths import get_config_dir
 
 Ask = Callable[[str], str]
@@ -104,8 +106,8 @@ def read_keys(path: Path | None = None) -> dict[str, str]:
     path = path or keys_file()
     values: dict[str, str] = {}
     try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError:
+        text = keyfile.read_text(path)
+    except FileNotFoundError:
         return values
     for raw in text.splitlines():
         line = raw.strip()
@@ -149,10 +151,7 @@ def render(values: dict[str, str]) -> str:
 
 def write_keys(values: dict[str, str], path: Path | None = None) -> Path:
     path = path or keys_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(render(values), encoding="utf-8")
-    os.replace(tmp, path)  # never a half-written keys file
+    keyfile.write_text(path, render(values))
     return path
 
 
@@ -343,7 +342,7 @@ def _value(
     """One setting. Enter keeps the current value; '-' clears it. A hidden one is
     typed hidden and shown masked (as nothing at all when it is a password)."""
     if current:
-        shown = mask(current, is_password) if hidden else current
+        shown = mask(current, True) if hidden else current
         question += f" [Enter keeps {shown}, - clears]"
     else:
         question += " [Enter to skip]"
@@ -614,9 +613,21 @@ def _ollama(ask: Ask, say: Say, v: dict[str, str], local_only: bool) -> None:
     )
 
 
+def _hidden_input(prompt: str) -> str:
+    """Refuse a console that would echo credentials back to the screen."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except getpass.GetPassWarning:
+            raise RuntimeError(
+                "Use a local terminal that supports hidden input."
+            ) from None
+
+
 def run(
     ask: Ask = input,
-    secret: Ask = getpass.getpass,
+    secret: Ask = _hidden_input,
     say: Say = print,
     first_time: bool = True,
 ) -> dict[str, str] | None:
@@ -642,7 +653,7 @@ def run(
     for k in (*PROVIDER_KEYS, *key_names(), *LOCAL_KEYS, *(k for k, _, _ in EXTRAS)):
         if v.get(k):
             hidden = k.endswith("_KEY") or is_password_setting(k)
-            say(f"  {k} = {mask(v[k], is_password_setting(k)) if hidden else v[k]}")
+            say(f"  {k} = {mask(v[k], True) if hidden else v[k]}")
     try:
         if not _yes(ask, f"Save them to {keys_file()}?", True):
             say("Not saved.")
@@ -665,5 +676,5 @@ def ensure(force: bool = False, interactive: bool = True, say: Say = print) -> P
         say(f"[OK] Saved {path}")
     elif first:
         write_keys({}, path)
-        say(f"Made {path} with empty values: fill it in, or run {SETUP_HINT}")
+        say(f"Made {path} with empty values. Run {SETUP_HINT}")
     return path

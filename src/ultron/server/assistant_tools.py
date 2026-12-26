@@ -380,9 +380,10 @@ def _warm_vision() -> None:
 
 def start() -> None:
     threading.Thread(target=_scheduler, name="ultron-scheduler", daemon=True).start()
-    threading.Thread(
-        target=_warm_vision, name="ultron-warm-vision", daemon=True
-    ).start()
+    if os.name != "nt" or os.environ.get("ULTRON_ALLOW_SCREEN_AI") == "1":
+        threading.Thread(
+            target=_warm_vision, name="ultron-warm-vision", daemon=True
+        ).start()
 
 
 # -- calendar ---------------------------------------------------------------------
@@ -444,6 +445,10 @@ def calendar_events(day: str | None = "today", days: int = 1) -> list[dict[str, 
 def read_screen(question: str) -> str:
     from PIL import ImageGrab
 
+    if os.name == "nt" and os.environ.get("ULTRON_ALLOW_SCREEN_AI") != "1":
+        from ultron.server.private_input import HANDOFF
+
+        return HANDOFF
     img = ImageGrab.grab()
     # ponytail: 896 px reads ~5 s warm on a GTX 1650 (1280 px: ~9 s); first use adds model load time.
     img.thumbnail((896, 896))
@@ -848,6 +853,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
     if name == "read_clipboard":
         if not _asked(said, r"\b(clipboard|copied|copy|paste)\b"):
             return "Only read the clipboard when the user asks about what they copied."
+        if os.name == "nt":
+            from ultron.server.private_input import HANDOFF
+
+            return HANDOFF
         text = _clipboard()[:4000]
         return _untrusted("the clipboard", text or "(the clipboard has no text)")
 

@@ -207,12 +207,11 @@ The timers, alarms, flashlight and volume work before you add any key. Everythin
 **On the PC**
 
 - Everything listens on `127.0.0.1` only. Telemetry from upstream is switched off.
-- Your wake word, speech-to-text and voiceprint stay on your PC. Only the text of your request goes to the AI model you chose, and the voice assistant can run fully local.
-- API keys, one-time codes and card numbers are scrubbed before anything reaches a cloud model.
-- "What's on my screen" uses a **local** vision model; those screenshots never leave your PC.
-- Vision mode sends one webcam frame per question to a free cloud vision model. It's never saved.
-- When you ask about your mail, calendar or the web, that text goes to the model you chose, like any request.
-- Pilot's driver is a free cloud model by default; you can point `ULTRON_PILOT_MODEL` at another one. Pilot sends the AI the **names** of the buttons on screen. Only to click an icon with no name does it send one picture of that one window to a free cloud vision model, never while a password field is showing, and Ultron doesn't log the picture. That model provider's own policy applies.
+- Never dictate credentials. Enter passwords, card details, PINs and codes yourself in the trusted destination or use your password manager. Stop Pilot and turn off the microphone and camera first. Ultron has no tool that fills these secrets for you.
+- The Windows command bar blocks paste and drag-and-drop. The assistant blocks Windows clipboard reads, paste shortcuts and recognized private forms. Filters can miss unlabelled secrets, custom controls or sensitive text on a page. Keep private windows closed during automation.
+- Pilot can send window titles, control names and text to the selected model. Windows screen image analysis is disabled by default. Local OCR uses an in-memory pipe. Setting `ULTRON_ALLOW_SCREEN_AI=1` allows screenshots to reach the configured vision service, including a cloud provider for icon detection. Webcam vision is separate and can send a frame per question.
+- New Windows profiles default to local Whisper and installed speech voices. In the tray, choose **Offline voice** or **Online voice (Microsoft)**. The window has its own **Voice engine** setting. Offline uses local browser voices only, with text if none are available. Existing settings are preserved. Browser recognition and online voices can send speech or text to their providers.
+- The chosen model can receive ordinary requests, email, calendar and other tool results. The Windows server blocks sharing provider keys with a paired phone unless `ULTRON_ALLOW_PHONE_KEYS=1` is set. Previously copied keys and history are unaffected.
 
 **On the phone**
 
@@ -344,7 +343,20 @@ GEMINI_API_KEY=your-key
 
 ## 5. Your keys file
 
-Create `~/.openjarvis/cloud-keys.env` (on Windows: `C:\Users\<you>\.openjarvis\cloud-keys.env`). The desktop app loads it at start and never logs the values. It lives outside the repo, so it can never be committed.
+On Windows, install the updated desktop dependencies and quit Ultron from the tray.
+Run `& ".\Start Ultron.cmd" --setup --no-start` in PowerShell. Enter each service
+key only when its hidden prompt appears. Never put secrets in command arguments.
+API keys may be sent to their configured service for validation and use.
+
+To encrypt an existing plaintext file without changing its settings, run
+`& ".\Start Ultron.cmd" --protect-settings`. Windows saves use current-user
+DPAPI and verify decryption before replacing the file. Use setup for subsequent
+edits. Other programs running under the same Windows account can still decrypt
+the file. This does not protect old backups, other apps' stores, clipboard
+history, chat history or credentials already shared. Codex manages its own login.
+
+The following plaintext example is for legacy or non-Windows installations
+at `~/.openjarvis/cloud-keys.env`. Never replace an encrypted file with it.
 
 ```ini
 # Required for the cloud brain (also stored in OmniRoute)

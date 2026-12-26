@@ -1314,9 +1314,11 @@ async def reload_cloud_engine(request: Request):
                 os.environ.pop(key, None)
     else:
         # Compatibility fallback for non-desktop/manual configurations.
+        from ultron import keyfile
+
         keys_path = get_config_dir() / "cloud-keys.env"
         if keys_path.exists():
-            for raw_line in keys_path.read_text(encoding="utf-8").splitlines():
+            for raw_line in keyfile.read_text(keys_path).splitlines():
                 line = raw_line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     k, v = line.split("=", 1)

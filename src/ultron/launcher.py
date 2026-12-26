@@ -28,7 +28,7 @@ from pathlib import Path
 
 import httpx
 
-from ultron import codex_cli, first_run
+from ultron import codex_cli, first_run, keyfile
 from ultron.core.paths import get_config_dir
 from ultron.loopback import listening_ports
 
@@ -635,6 +635,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--codex", action="store_true", help="connect ChatGPT for text chat"
     )
+    ap.add_argument(
+        "--protect-settings",
+        action="store_true",
+        help="encrypt current settings for this Windows user and exit",
+    )
     ap.add_argument("--no-start", action="store_true", help="setup and checks only")
     ap.add_argument(
         "--shortcut",
@@ -649,6 +654,10 @@ def main(argv: list[str] | None = None) -> int:
         return create_shortcuts()
     interactive = sys.stdin is not None and sys.stdin.isatty()
     try:
+        if args.protect_settings:
+            keyfile.protect(first_run.keys_file())
+            say("Settings protected for this Windows user. Use --setup to edit.")
+            return 0
         if args.codex:
             say("Connecting ChatGPT via Codex. Finish sign-in in your browser.")
             codex_cli.connect()
@@ -660,6 +669,7 @@ def main(argv: list[str] | None = None) -> int:
             say("Saved. If Ultron is running, quit it from the tray and reopen it.")
         else:
             first_run.ensure(force=args.setup, interactive=interactive, say=say)
+        keys = first_run.read_keys()
     except RuntimeError as exc:
         say(f"[X] {exc}")
         return 1
@@ -676,7 +686,6 @@ def main(argv: list[str] | None = None) -> int:
         start_app()
         return 0
 
-    keys = first_run.read_keys()
     say("")
     say("Checking...")
     # Ollama can take seconds to time out. Overlap it with provider discovery.
