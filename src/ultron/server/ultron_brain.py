@@ -709,9 +709,9 @@ def _modules() -> tuple[Any, ...]:
         self_dev,
     ]
     if desktop_control_enabled():
-        from ultron.server import desktop_control
+        from ultron.server import desktop_control, windows_native
 
-        modules.insert(2, desktop_control)
+        modules[2:2] = [desktop_control, windows_native]
     if _bugbounty_enabled():
         from ultron.server import bugbounty
 
@@ -1899,6 +1899,11 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
 
 def _instant(conv: str, said: str) -> str | None:
     text = _FILLER.sub("", said.strip())
+    if desktop_control_enabled():
+        from ultron.server import windows_native
+
+        if windows_native.parse(text):
+            return _run_tool(conv, "windows_native", {}, said)
     for pat, act in _INSTANT:
         m = pat.fullmatch(text)
         if not m:

@@ -650,10 +650,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="add Ultron to the Desktop and the Start Menu, then exit",
     )
+    ap.add_argument(
+        "--test-windows",
+        action="store_true",
+        help="test native controls in a temporary window",
+    )
     args = ap.parse_args(argv)
 
     say("Ultron")
     say("------")
+    if args.test_windows:
+        from ultron.server.windows_native import self_test
+
+        passed, message = self_test()
+        say(message)
+        return 0 if passed else 1
     if args.shortcut:
         return create_shortcuts()
     interactive = sys.stdin is not None and sys.stdin.isatty()
