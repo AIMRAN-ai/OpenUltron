@@ -1096,6 +1096,38 @@ def shown_name(app: str, n: Any) -> str:
     return shown[n - 1].name if isinstance(n, int) and 1 <= n <= len(shown) else ""
 
 
+def highlight(title: str, label: str) -> None:
+    """Draw a guide on the virtual cursor, without focusing or sending input."""
+    import uiautomation as auto
+
+    try:
+        with auto.UIAutomationInitializerInThread():
+            win = _window("")
+            if win is None or win.Name != title or _private_window(win):
+                return
+            hwnd = win.NativeWindowHandle
+
+            # Only highlight a unique control from the approved observation
+            # that is still at the same location on a fresh read.
+            def matches(items: list[_El]) -> list[_El]:
+                return [e for e in items if e.name.casefold() == label.casefold()]
+
+            original = matches(_SHOWN.get(hwnd, []))
+            if len(original) != 1 or original[0].password or FIELD.search(label):
+                return
+            fresh = _snapshot(win, fresh=True)
+            if any(e.password or FIELD.search(e.name) for e in fresh):
+                return
+            if matches(fresh) != original or _front() != hwnd or HALT():
+                return
+            el = original[0]
+            CURSOR.update(x=el.x, y=el.y, state="idle", label="Look here")
+            aim(el)
+    except Exception:
+        # A closed window or an unavailable overlay must not interrupt guidance.
+        return
+
+
 def _find(win: Any, name: str) -> _El | None:
     want = name.lower().strip()
     for fresh in (False, True):

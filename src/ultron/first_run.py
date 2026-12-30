@@ -71,7 +71,7 @@ CHOICES: tuple[Choice, ...] = (
     Choice("DeepSeek (paid)", "deepseek", "https://platform.deepseek.com"),
     Choice("Another OpenAI-compatible service (Groq, Mistral, LM Studio...)", "custom"),
     Choice("OmniRoute: a local router across free models", omniroute=True),
-    Choice("Local only: Ollama on this PC, no cloud"),
+    Choice("Ollama only for chat and Pilot (no cloud router)", "ollama"),
     Choice("ChatGPT via Codex CLI (chat, optional Pilot planning)", "codex"),
     Choice("Groq (open models, quotas apply)", "groq", "https://console.groq.com/keys"),
     Choice(
@@ -142,7 +142,8 @@ def render(values: dict[str, str]) -> str:
         f"# Empty lines are ignored. To be asked again: {SETUP_HINT}",
         "",
         "# Which AI Ultron thinks with: nvidia, openrouter, gemini, glm, openai,",
-        "# claude, deepseek or custom. Empty = OmniRoute if installed, else local.",
+        "# claude, deepseek, groq, together, huggingface, custom, codex or ollama.",
+        "# Empty = OmniRoute if installed, else local.",
     ]
     lines += [f"{k}={v.pop(k, '')}" for k in PROVIDER_KEYS]
     lines += ["", "# Provider keys (only the one for your provider is needed)"]
@@ -433,6 +434,7 @@ def _catalog(base: str, key: str) -> list[str]:
                 for row in rows
                 if isinstance(row, dict)
                 and isinstance(row.get("id"), str)
+                and (not key or key not in row["id"])
                 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,180}", row["id"])
             }
         )
@@ -483,9 +485,10 @@ def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
     if choice.provider != old_provider:
         v["ULTRON_BRAIN_MODEL"] = ""
         v.pop("ULTRON_CODEX_PILOT", None)
-    if not choice.provider:  # OmniRoute or local only: no provider settings
+    if choice.provider in ("", "ollama"):
         for k in PROVIDER_KEYS:
             v[k] = ""
+        v["ULTRON_PROVIDER"] = choice.provider
         if choice.omniroute:
             _omniroute(say)
         else:
@@ -529,6 +532,10 @@ def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
             if base.startswith(("http://", "https://")) or not base:
                 break
             say("It must start with http:// or https://")
+        if base.rstrip("/") != v.get("ULTRON_API_BASE", "").rstrip("/"):
+            # A new endpoint must never silently inherit another server's key.
+            v.pop(key_name, None)
+            v["ULTRON_BRAIN_MODEL"] = ""
         v["ULTRON_API_BASE"] = base
     else:
         v["ULTRON_API_BASE"] = ""
@@ -736,7 +743,7 @@ def run(
     say(f"You can come back to this any time with: {SETUP_HINT}")
     try:
         choice = _ai(ask, secret, say, v)
-        _ollama(ask, say, v, local_only=not choice.provider and not choice.omniroute)
+        _ollama(ask, say, v, local_only=choice.provider == "ollama")
         _extras(ask, secret, say, v)
     except (Skip, KeyboardInterrupt, EOFError):
         say("")

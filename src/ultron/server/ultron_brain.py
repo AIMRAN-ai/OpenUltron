@@ -78,8 +78,16 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
         "nvidia/nemotron-3.5-lightning-30b-a3b",
     ),
     "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b"),
-    "together": ("https://api.together.xyz/v1", "TOGETHER_API_KEY", "openai/gpt-oss-120b"),
-    "huggingface": ("https://router.huggingface.co/v1", "HF_TOKEN", "openai/gpt-oss-120b"),
+    "together": (
+        "https://api.together.xyz/v1",
+        "TOGETHER_API_KEY",
+        "openai/gpt-oss-120b",
+    ),
+    "huggingface": (
+        "https://router.huggingface.co/v1",
+        "HF_TOKEN",
+        "openai/gpt-oss-120b",
+    ),
     "custom": ("", "ULTRON_API_KEY", ""),  # any other: set ULTRON_API_BASE too
 }
 
@@ -95,9 +103,24 @@ def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
     return not headers or "integrate.api.nvidia.com" in url
 
 
+def _completion_options(url: str, body: dict[str, Any]) -> None:
+    """Keep chat and Pilot compatible with direct providers' request formats."""
+    host = urlparse(url).hostname
+    if host in {"api.openai.com", "api.anthropic.com"}:
+        body.pop("temperature", None)
+    if host == "api.openai.com" and "max_tokens" in body:
+        body["max_completion_tokens"] = body.pop("max_tokens")
+
+
+def _ollama_only() -> bool:
+    return os.getenv("ULTRON_PROVIDER", "").strip().lower() == "ollama"
+
+
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+    if name == "ollama":
+        return "", {}, LOCAL_MODEL
     if name == "codex":
         return "codex://cli", {}, os.getenv("ULTRON_CODEX_MODEL") or "Codex default"
     if name not in PROVIDERS:
@@ -961,6 +984,9 @@ def _local_stream(messages: list[dict[str, Any]]):
 def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     global _OMNIROUTE_DOWN_UNTIL
+    if _ollama_only():
+        _say_route("local")
+        return _local(messages)
     if codex_cli.selected():
         try:
             reply = codex_cli.answer(_unsigned(messages))
@@ -980,6 +1006,7 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     }
     if _accepts_reasoning_effort(url, headers):
         body["reasoning_effort"] = "none"
+    _completion_options(url, body)
     if tools:
         body["tools"] = _tools()
     try:
@@ -1109,6 +1136,9 @@ def _chat_stream(  # -> Generator[str, None, dict]
     A busy provider is asked again, after each of `waits` seconds, only when neither
     answers: silence is worse than a backup model."""
     global _OMNIROUTE_DOWN_UNTIL
+    if _ollama_only():
+        _say_route("local")
+        return (yield from _local_stream(messages))
     if codex_cli.selected():
         try:
             reply = codex_cli.answer(_unsigned(messages))
@@ -1138,9 +1168,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
     if not _accepts_reasoning_effort(url, headers):
         # a provider directly: some reject reasoning_effort
         body.pop("reasoning_effort")
-        # OpenAI's GPT-6 and Claude's new models refuse a temperature
-        if "api.openai.com" in url or "api.anthropic.com" in url:
-            body.pop("temperature")
+    _completion_options(url, body)
     content, calls, t = "", {}, time.time()
     try:
         with _chat_client().stream(
@@ -3049,7 +3077,9 @@ def route_state() -> dict[str, Any]:
     direct = _uses_direct_cloud_router_for_brain()
     return {
         "direct": direct,
-        "routed": None if direct or codex_cli.selected() else _omniroute_models(),
+        "routed": None
+        if direct or codex_cli.selected() or _ollama_only()
+        else _omniroute_models(),
         "local": ollama_models(LOCAL_URL),
     }
 

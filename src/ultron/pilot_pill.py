@@ -29,7 +29,7 @@ def _font(name: str, size: int, variation: str = "") -> ImageFont.FreeTypeFont:
         if variation:
             f.set_variation_by_name(variation)
         return f
-    except OSError:  # a font this PC lacks
+    except (OSError, ValueError):  # a font or variation this PC lacks
         return ImageFont.load_default(size)
 
 

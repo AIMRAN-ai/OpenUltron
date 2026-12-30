@@ -6,12 +6,18 @@ on:
     branches: [main, feat/windows-native-controls, feat/ultron-workspaces]
     paths:
       - src/ultron/server/windows_native.py
+      - src/ultron/server/desktop_control.py
+      - src/ultron/server/pilot_mode.py
+      - tests/test_pilot_esc.py
       - src/ultron/windows_sandbox.py
       - src/ultron/pilot_pill.py
       - .github/workflows/windows-native.yml
   pull_request:
     paths:
       - src/ultron/server/windows_native.py
+      - src/ultron/server/desktop_control.py
+      - src/ultron/server/pilot_mode.py
+      - tests/test_pilot_esc.py
       - src/ultron/windows_sandbox.py
       - src/ultron/pilot_pill.py
       - .github/workflows/windows-native.yml
@@ -31,7 +37,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: |
-          python -m pip install --only-binary=:all: pywin32==311 psutil==7.2.2 pillow==13.0.0
+          python -m pip install --only-binary=:all: pywin32==311 psutil==7.2.2 pillow==13.0.0 pytest==8.4.2
       - name: Exercise a temporary Win32 window
         env:
           PYTHONPATH: src
@@ -44,3 +50,7 @@ jobs:
           python -m ultron.pilot_pill
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "from tempfile import TemporaryDirectory; from pathlib import Path; from ultron.windows_sandbox import configuration,SETUP; t=TemporaryDirectory(); folder=Path(t.name); (folder/SETUP).touch(); assert b'<ReadOnly>true</ReadOnly>' in configuration(folder)"
+      - name: Test interruption and overlay behavior with simulated input
+        env:
+          PYTHONPATH: src
+        run: python -m pytest --noconftest -o addopts="" -q tests/test_pilot_esc.py

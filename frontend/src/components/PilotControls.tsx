@@ -58,6 +58,8 @@ export function PilotControls({ task, status, refresh }: {
       {task.paused && (
         <form onSubmit={e => { e.preventDefault(); void send('change'); }}>
           <input aria-label="Replace task goal" placeholder="New goal for this task" autoComplete="off"
+            onPaste={e => { e.preventDefault(); setMessage(privateNotice); }}
+            onDrop={e => { e.preventDefault(); setMessage(privateNotice); }}
             value={draft} maxLength={500} onChange={e => setDraft(e.target.value)} />
           <button disabled={busy || !draft.trim()}><Send size={14}/> Change goal</button>
         </form>

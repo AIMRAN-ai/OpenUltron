@@ -132,6 +132,8 @@ def say(text: str = "") -> None:
 def check_ai(keys: dict[str, str]) -> list[Check]:
     """Is there an AI to answer with?"""
     provider = keys.get("ULTRON_PROVIDER", "").strip().lower()
+    if provider == "ollama":
+        return [Check(True, "AI: Ollama for chat and Pilot")]
     if provider == "codex":
         error = codex_cli.status()
         return [Check(not error, error or "AI: ChatGPT via Codex")]

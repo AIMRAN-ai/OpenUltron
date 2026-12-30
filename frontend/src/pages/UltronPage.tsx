@@ -1371,15 +1371,17 @@ export function UltronPage() {
   // Reminders and the morning brief. While this page is listening it speaks
   // them and the background desktop app keeps its mic off (no double answers).
   useEffect(() => {
-    let current = 0;
+    let active = true;
+    let pending = false;
     const tick = () => {
-      const request = ++current;
+      if (pending || !active) return;
+      pending = true;
       // While the setup records your voice the desktop app must not answer it either.
       const listening = streamRef.current || tourRef.current !== null ? 1 : 0;
       fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (request !== current) return;
+          if (!active || !d) return;
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
           if (d && !onPhone()) setTask(d.pilot_on ? d.pilot_task ?? null : null);
           setPilotDetail(d?.pilot_on && d.pilot_status !== 'ready' ? pilotProgress(d) : '');
@@ -1398,12 +1400,13 @@ export function UltronPage() {
             else say({ role: 'system', text: ev.text });
           }
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => { pending = false; });
     };
     pollRef.current = tick;
     tick(); // at once, so the saved look (orb or humanoid) shows on open
     const id = setInterval(tick, pilotEnabled ? 750 : 4000);
-    return () => { current++; clearInterval(id); };
+    return () => { active = false; clearInterval(id); };
   }, [announce, say, pilotEnabled]);
 
   /** Shared by both ears: filter noise, apply the wake word, then answer. */

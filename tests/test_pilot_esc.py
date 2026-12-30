@@ -166,3 +166,56 @@ def test_an_unread_ai_answer_is_dropped():
     got.close()  # Pilot broke off to look at the screen again
     time.sleep(0.3)
     assert len(read) < 10
+
+
+def test_f8_pauses_without_resuming_on_key_repeat(monkeypatch):
+    task = pm._Flight("test")
+    keys = NS(GetAsyncKeyState=lambda key: HELD if key == 0x77 else 0)
+    monkeypatch.setattr(pm, "ctypes", NS(windll=NS(user32=keys)))
+    monkeypatch.setattr(pm, "STATE", dict(pm.STATE))
+    monkeypatch.setattr(pm, "_flight", task)
+    stop = pm._Stop()
+    monkeypatch.setattr(pm, "_current", stop)
+    try:
+        for _ in range(100):
+            if task.paused:
+                break
+            time.sleep(0.01)
+        assert task.paused and not stop.why
+        pm.steer(task.id, "resume")
+        time.sleep(0.08)
+        assert not task.paused
+    finally:
+        stop.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop module")
+def test_guide_draws_only_on_a_unique_unchanged_control(monkeypatch):
+    from contextlib import nullcontext
+
+    from ultron.server import desktop_control as dc
+
+    monkeypatch.setitem(
+        sys.modules, "uiautomation", NS(UIAutomationInitializerInThread=nullcontext)
+    )
+    control = dc._El("One", "Button", 60, 50, False, 28, 24)
+    win = NS(Name="Calculator", ClassName="Example", NativeWindowHandle=1)
+    monkeypatch.setattr(dc, "_window", lambda _: win)
+    monkeypatch.setattr(dc, "_front", lambda: 1)
+    monkeypatch.setattr(dc, "_SHOWN", {1: [control]})
+    monkeypatch.setattr(dc, "GLIDE", True)
+    monkeypatch.setattr(dc, "HALT", lambda: False)
+    monkeypatch.setattr(dc, "CURSOR", {})
+    fresh = []
+    monkeypatch.setattr(dc, "_snapshot", lambda *a, **kw: fresh)
+    for items in (
+        [control, control],
+        [control._replace(x=61)],
+        [control._replace(password=True)],
+    ):
+        fresh[:] = items
+        dc.highlight("Calculator", "One")
+        assert not dc.CURSOR
+    fresh[:] = [control]
+    dc.highlight("Calculator", "One")
+    assert dc.CURSOR["target"] == (46, 38, 74, 62)

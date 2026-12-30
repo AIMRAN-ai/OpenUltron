@@ -57,7 +57,7 @@ def run(*answers, **kw):
 
 def test_every_choice_is_a_provider_the_brain_knows():
     for c in first_run.CHOICES:
-        assert c.provider in ("", "codex") or c.provider in PROVIDERS
+        assert c.provider in ("", "codex", "ollama") or c.provider in PROVIDERS
 
 
 def test_nvidia_setup():
@@ -114,10 +114,10 @@ def test_custom_provider_asks_for_its_address():
     assert values["ULTRON_BRAIN_MODEL"] == "m1"
 
 
-def test_local_only_clears_the_provider(home):
+def test_local_only_explicitly_bypasses_router(home):
     first_run.write_keys({"ULTRON_PROVIDER": "nvidia", "NVIDIA_API_KEY": "k"})
     values, _ = run("10", *OLLAMA_OK, "n", "", first_time=False)
-    assert values["ULTRON_PROVIDER"] == ""
+    assert values["ULTRON_PROVIDER"] == "ollama"
     assert values["NVIDIA_API_KEY"] == "k"  # kept for later
 
 

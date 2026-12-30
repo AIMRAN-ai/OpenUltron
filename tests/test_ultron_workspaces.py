@@ -179,3 +179,94 @@ def test_pair_failure_rolls_back_only_unchanged_identities():
     desk.apply.side_effect = [True, False]
     assert not windows._pair(desk, left, right)
     desk.gui.SetWindowPlacement.assert_called_once_with(1, "before-a")
+
+
+def test_ollama_only_never_asks_a_running_router(monkeypatch):
+    monkeypatch.setenv("ULTRON_PROVIDER", "ollama")
+    monkeypatch.setattr(
+        ultron_brain, "_endpoint", lambda *_: pytest.fail("cloud route")
+    )
+    monkeypatch.setattr(
+        ultron_brain, "_omniroute_models", lambda: pytest.fail("router")
+    )
+    monkeypatch.setattr(
+        ultron_brain, "ollama_models", lambda _: [ultron_brain.LOCAL_MODEL]
+    )
+    monkeypatch.setattr(ultron_brain, "_local_stream", lambda _: iter(["local"]))
+    monkeypatch.setattr(ultron_brain, "_local", lambda _: {"content": "local"})
+    assert list(ultron_brain._chat_stream([])) == ["local"]
+    assert ultron_brain._chat([], False)["content"] == "local"
+    assert list(pilot_mode._stream([])) == ["local"]
+    assert ultron_brain.route_state()["routed"] is None
+
+
+def test_changing_custom_base_never_reuses_a_secret(monkeypatch):
+    values = {
+        "ULTRON_PROVIDER": "custom",
+        "ULTRON_API_BASE": "https://first.example/v1",
+        "ULTRON_API_KEY": "old-secret",
+    }
+    replies = iter(["8", "https://second.example/v1", "", ""])
+    first_run._ai(
+        lambda _: next(replies), lambda _: next(replies), lambda _: None, values
+    )
+    assert values["ULTRON_API_KEY"] == ""
+
+
+def test_steering_route_local_only_and_never_echoes_goal(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from ultron import phone_link
+
+    flight = pilot_mode._Flight("original")
+    monkeypatch.setattr(pilot_mode, "_flight", flight)
+    monkeypatch.setattr(pilot_mode, "_current", SimpleNamespace(why=""))
+    monkeypatch.setattr(pilot_mode, "STATE", dict(pilot_mode.STATE))
+    monkeypatch.setattr(ultron_brain, "desktop_control_enabled", lambda: True)
+    monkeypatch.setattr(phone_link, "verify", lambda _: True)
+    app = FastAPI()
+    app.include_router(ultron_brain.ultron_router)
+    url = "/v1/ultron/pilot/control"
+    body = {"action": "pause", "run_id": flight.id}
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        for headers in (
+            {"Origin": "https://external.example"},
+            {"X-Forwarded-For": "192.0.2.1"},
+        ):
+            assert client.post(url, headers=headers, json=body).status_code == 403
+        assert not flight.paused
+        assert client.post(url, json=body).json()["task"]["paused"]
+        assert client.post(url, json={**body, "run_id": "stale"}).status_code == 409
+        change = {**body, "action": "change"}
+        assert client.post(url, json={**change, "goal": "pin 1234"}).status_code == 409
+        assert flight.goal == "original" and flight.paused
+        response = client.post(url, json={**change, "goal": "next action"})
+        assert response.status_code == 200 and "next action" not in response.text
+        assert flight.goal == "next action" and not flight.paused
+
+
+@pytest.mark.parametrize(
+    "provider", ["openai", "claude", "nvidia", "groq", "together", "huggingface"]
+)
+def test_pilot_sends_selected_model_to_correct_provider(monkeypatch, provider):
+    base, key_name, _ = ultron_brain.PROVIDERS[provider]
+    monkeypatch.setenv("ULTRON_PROVIDER", provider)
+    monkeypatch.setenv("ULTRON_API_BASE", "https://old.example/v1")
+    monkeypatch.setenv("ULTRON_BRAIN_MODEL", "test-model")
+    monkeypatch.setenv(key_name, "test-key")
+    monkeypatch.setattr(ultron_brain, "BRAIN_MODEL", ultron_brain.CLOUD_MODEL)
+
+    def post(client, url, body, headers, first):
+        assert url == base + "/chat/completions"
+        assert body["model"] == "test-model"
+        assert headers == {"Authorization": "Bearer test-key"}
+        assert ("max_completion_tokens" in body) == (provider == "openai")
+        assert ("temperature" in body) == (provider not in {"openai", "claude"})
+        assert ("reasoning_effort" in body) == (provider == "nvidia")
+        yield 'done "ready"'
+
+    monkeypatch.setattr(pilot_mode, "_post", post)
+    assert list(pilot_mode._stream([])) == ['done "ready"']

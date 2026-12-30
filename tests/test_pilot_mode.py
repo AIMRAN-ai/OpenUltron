@@ -679,3 +679,41 @@ def test_expect_progresses_without_another_prediction(monkeypatch):
     assert list(p.run("t", "select the item", tool)) == ["Checked."]
     assert p.STATE["recent"] == ("expect", "click")
     assert [name for name, _ in calls].count("desktop_click") == 1
+
+
+def test_guide_highlights_without_clicking_or_typing(monkeypatch):
+    calls, tool = _setup(
+        monkeypatch, ['highlight "One"\nclick "One"\ndone "Select One."']
+    )
+    highlights = []
+    from ultron.server import desktop_control
+
+    desktop_control.highlight = lambda *args: highlights.append(args)
+    request = "Ultron, can you please show me how to use Calculator"
+    assert list(p.run("t", request, tool)) == ["Select One."]
+    assert highlights == [("Calculator", "One")]
+    assert [name for name, _ in calls] == ["desktop_elements"]
+
+
+def test_changed_goal_can_switch_to_guidance(monkeypatch):
+    calls, tool = _setup(
+        monkeypatch, ['say "ok"\npress enter', 'press x\ndone "Look for One."']
+    )
+    run = p.run("t", "add the numbers", tool)
+    assert next(run) == "ok "
+    p.steer(p.live()["id"], "change", "guide me through addition")
+    assert list(run) == ["Look for One."]
+    assert [name for name, _ in calls] == ["desktop_elements"] * 2
+
+
+def test_pause_while_waiting_for_a_window_does_not_time_out(monkeypatch):
+    reads = []
+    monkeypatch.setattr(p, "_pause", lambda *_: None)
+    stop = _NoStop()
+
+    def read(*args):
+        reads.append(args)
+        return "Task changed."
+
+    assert p._screen("t", read, stop, "Calculator") == "Task changed."
+    assert len(reads) == 1 and not stop.why
