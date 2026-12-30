@@ -655,10 +655,26 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="test native controls in a temporary window",
     )
+    ap.add_argument("--sandbox", action="store_true", help="launch Windows Sandbox")
     args = ap.parse_args(argv)
 
     say("Ultron")
     say("------")
+    if args.sandbox:
+        from ultron import windows_sandbox
+
+        say(windows_sandbox.WARNING)
+        if not sys.stdin.isatty() or input("Continue [y/N]? ").strip().lower() not in (
+            "yes",
+            "y",
+        ):
+            return 0
+        try:
+            say(windows_sandbox.launch(ROOT))
+        except RuntimeError as exc:
+            say(str(exc))
+            return 1
+        return 0
     if args.test_windows:
         from ultron.server.windows_native import self_test
 
@@ -678,7 +694,10 @@ def main(argv: list[str] | None = None) -> int:
             codex_cli.connect()
             values = first_run.read_keys()
             values.update(
-                ULTRON_PROVIDER="codex", ULTRON_API_BASE="", ULTRON_BRAIN_MODEL=""
+                ULTRON_PROVIDER="codex",
+                ULTRON_API_BASE="",
+                ULTRON_BRAIN_MODEL="",
+                ULTRON_CODEX_PILOT="0",
             )
             first_run.write_keys(values)
             say("Saved. If Ultron is running, quit it from the tray and reopen it.")

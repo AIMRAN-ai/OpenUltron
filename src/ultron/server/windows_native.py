@@ -69,6 +69,9 @@ def parse(text: str) -> tuple[str, str] | None:
         return "tasks", ""
     if text in {"windows status", "check windows status", "windows diagnostics"}:
         return "status", ""
+    pair = re.fullmatch(r"(open|arrange|put) (.+?) and (.+?) side by side", text)
+    if pair and pair[2] in _APPS and pair[3] in _APPS and pair[2] != pair[3]:
+        return ("open_pair" if pair[1] == "open" else "pair"), pair[2] + "|" + pair[3]
     page = re.fullmatch(r"(?:open|show) (?:the )?([a-z -]+) settings", text)
     if page and page[1] in _PAGES:
         return "settings", _PAGES[page[1]]
@@ -189,7 +192,9 @@ class Desktop:
             f"Memory {psutil.virtual_memory().percent:.0f}% used.{power}"
         )
 
-    def apply(self, target: Target, action: str) -> bool:
+    def apply(
+        self, target: Target, action: str, work: tuple[int, int, int, int] | None = None
+    ) -> bool:
         g, c, hwnd = self.gui, self.con, target.hwnd
         if self.identify(hwnd) != target:
             return False
@@ -202,7 +207,7 @@ class Desktop:
         if action in modes:
             g.ShowWindow(hwnd, modes[action])
         else:
-            bounds = layout(self.work(hwnd), action)
+            bounds = layout(work or self.work(hwnd), action)
             if g.IsIconic(hwnd) or g.GetWindowPlacement(hwnd)[1] == c.SW_MAXIMIZE:
                 g.ShowWindow(hwnd, c.SW_SHOWNORMAL)
             if self.identify(hwnd) != target:
@@ -224,6 +229,71 @@ class Desktop:
                     return True
             time.sleep(0.025)
         return False
+
+
+def _pair(desktop: Desktop, left: Target, right: Target) -> bool:
+    """Verify both placements and undo a partial layout when possible."""
+    if left.hwnd == right.hwnd or any(
+        desktop.identify(t.hwnd) != t for t in (left, right)
+    ):
+        return False
+    g = desktop.gui
+    work = desktop.work(left.hwnd)
+    original = {t: g.GetWindowPlacement(t.hwnd) for t in (left, right)}
+    attempted = []
+    complete = False
+    try:
+        for target, side in ((left, "left"), (right, "right")):
+            attempted.append(target)
+            if not desktop.apply(target, side, work):
+                return False
+        for target, side in ((left, "left"), (right, "right")):
+            x, y, width, height = layout(work, side)
+            if desktop.identify(target.hwnd) != target or g.GetWindowRect(
+                target.hwnd
+            ) != (x, y, x + width, y + height):
+                return False
+        complete = True
+        return True
+    finally:
+        if not complete:
+            for t in reversed(attempted):
+                try:
+                    if desktop.identify(t.hwnd) == t:
+                        g.SetWindowPlacement(t.hwnd, original[t])
+                except desktop.error:
+                    continue
+
+
+def arrange(desktop: Desktop, names: str, launch: bool, said: str) -> str:
+    """Resolve both apps before moving either. Never open an unrecognized path."""
+    from ultron.server import pc_control, ultron_brain
+
+    apps = names.split("|")
+    started: set[str] = set()
+    for attempt in range(25):
+        windows = desktop.windows()
+        matches = [[t for t, exe in windows if exe == _APPS[a]] for a in apps]
+        if any(len(group) > 1 for group in matches):
+            return "More than one window matched. Leave one window per requested app."
+        if all(matches):
+            if _pair(desktop, matches[0][0], matches[1][0]):
+                return f"Verified {apps[0]} on the left and {apps[1]} on the right."
+            return "I couldn't verify both windows. Please check their positions."
+        missing = [app for app, group in zip(apps, matches, strict=True) if not group]
+        if not launch or any(app not in pc_control._ALIASES for app in missing):
+            return "Open both apps first, then ask me to arrange them."
+        for app in missing:
+            if app not in started:
+                result = ultron_brain._run_tool(
+                    "desktop", "open_app", {"name": app}, said
+                )
+                if not result.startswith(("Opened ", app + " was already open")):
+                    return "I couldn't open both apps. No layout was applied."
+                started.add(app)
+        if attempt < 24:
+            time.sleep(0.15)
+    return "Both windows weren't ready. I left the layout unchanged."
 
 
 def perform(desktop: Desktop, action: str, app: str) -> str:
@@ -273,6 +343,8 @@ def run(name: str, args: dict[str, Any], said: str) -> str:
         if action == "settings":
             os.startfile("ms-settings:" + app)  # noqa: S606 - fixed Settings pages
             return "Requested the Windows Settings page."
+        if action in ("pair", "open_pair"):
+            return arrange(Desktop(), app, action == "open_pair", said)
         return perform(Desktop(), action, app)
     finally:
         pilot_mode._RUN.release()
@@ -315,7 +387,32 @@ def self_test() -> tuple[bool, str]:
             ):
                 if not desk.apply(target, action):
                     return False, f"Window test failed at {action}."
-            return True, "Window placement and state checks passed. " + desk.status()
+            other = g.CreateWindowEx(
+                0,
+                "STATIC",
+                "Ultron second window",
+                c.WS_OVERLAPPEDWINDOW,
+                50,
+                50,
+                480,
+                320,
+                0,
+                0,
+                desk.api.GetModuleHandle(None),
+                None,
+            )
+            try:
+                g.ShowWindow(other, c.SW_SHOWNOACTIVATE)
+                second = desk.identify(other)
+                if (
+                    not second
+                    or second.pid != os.getpid()
+                    or not _pair(desk, target, second)
+                ):
+                    return False, "Two-window placement failed."
+            finally:
+                g.DestroyWindow(other)
+            return True, "Single and paired window checks passed. " + desk.status()
         finally:
             g.DestroyWindow(hwnd)
     except ImportError:

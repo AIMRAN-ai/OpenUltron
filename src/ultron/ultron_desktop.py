@@ -1370,6 +1370,13 @@ class Widget:
         from ultron import pilot_pill
 
         status, info = self.app.pilot, self.app.pilot_info
+        if not status and self.app.s.get("widget", True):
+            status = {
+                "hearing": "listening",
+                "speaking": "speaking",
+                "thinking": "thinking",
+            }.get(self.app.state, "")
+            info = {"step": 0, "since": 0.0, "took": 0.0}
         if bool(status) != self.pill_shown:
             (self.pill.deiconify if status else self.pill.withdraw)()
             self.pill_shown = bool(status)
@@ -1410,6 +1417,7 @@ class Widget:
         if self.app.done:
             self.root.destroy()
             return
+        self.tick += 1
         if IS_WIN:
             self._pill_frame()
         state = self.app.state or "starting"
@@ -1429,7 +1437,6 @@ class Widget:
                     self.frames[st] = [ImageTk.PhotoImage(f) for f in self.pil[st]]
             frames = self.frames.get(state) or self.frames.get("idle")
             if frames:
-                self.tick += 1
                 i = (
                     self.tick if state in self.ACTIVE else self.tick // 2
                 )  # calm states turn slowly
@@ -1576,6 +1583,20 @@ class UltronApp:
         stop_server()
         os._exit(3)  # nonzero: the watchdog restarts us
 
+    def _sandbox(self, *_args):
+        from ultron import windows_sandbox
+
+        dialog = ctypes.windll.user32.MessageBoxW
+        if (
+            dialog(None, windows_sandbox.WARNING, "Ultron · Windows Sandbox", 0x124)
+            != 6
+        ):
+            return
+        try:
+            windows_sandbox.launch(ROOT)
+        except RuntimeError as exc:
+            dialog(None, str(exc), "Ultron · Windows Sandbox", 0x30)
+
     def _set_pilot(self, on: bool) -> None:
         try:
             r = httpx.post(f"{API}/v1/ultron/pilot", params={"on": on}, timeout=5)
@@ -1648,6 +1669,11 @@ class UltronApp:
 
         return pystray.Menu(
             Item("Open Ultron", lambda *_: open_hud(), default=True),
+            *(
+                [Item("New Windows Sandbox…", self._sandbox)]
+                if IS_WIN and BUNDLED and not (ROOT / ".guest").exists()
+                else []
+            ),
             Item(
                 "Floating widget",
                 lambda *_: self.toggle_widget(),

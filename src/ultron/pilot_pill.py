@@ -1,5 +1,5 @@
 """Pilot mode's status pill, drawn with PIL: a dark glass capsule at the top of the
-screen with a turning reticle, the step it is on, the time and a scan line.
+screen with a moving Ultron monogram, the step it is on, the time and a scan line.
 
 Drawn 3x larger and scaled down, so edges are smooth (Tk's own shapes are jagged).
 Everything outside the capsule is KEY, which the desktop window makes see-through.
@@ -36,7 +36,7 @@ def _font(name: str, size: int, variation: str = "") -> ImageFont.FreeTypeFont:
 def mood(status: str) -> str:
     if status in ("done",):
         return "done"
-    if status in ("stopped", "error") or status.startswith("waiting"):
+    if status in ("stopped", "error", "paused") or status.startswith("waiting"):
         return "halt"
     return "busy"
 
@@ -45,14 +45,9 @@ def _mix(a: tuple[int, ...], b: tuple[int, ...], t: float) -> tuple[int, ...]:
     return tuple(round(x + (y - x) * t) for x, y in zip(a, b, strict=False))
 
 
-def render(status: str, step: int, secs: float, tick: int, scale: float) -> Image.Image:
-    """One frame. *tick* counts frames (~14 a second) and drives the motion."""
-    s = SS * scale
-    w, h = round(W * s), round(H * s)
-    acc = ACCENT[mood(status)]
-    working = mood(status) == "busy" and status not in ("ready", "")
+@functools.lru_cache(maxsize=6)
+def _capsule(w: int, h: int) -> Image.Image:
     img = Image.new("RGB", (w, h), KEY)
-
     # the capsule: a dark vertical gradient, masked to a rounded shape
     grad = Image.new("RGB", (1, h))
     for y in range(h):
@@ -62,6 +57,17 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
     md.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=255)
     img.paste(grad.resize((w, h)), (0, 0), mask)
 
+    return img
+
+
+def render(status: str, step: int, secs: float, tick: int, scale: float) -> Image.Image:
+    """One frame. The animation clock runs at about 14 frames per second."""
+    s = SS * scale
+    w, h = round(W * s), round(H * s)
+    acc = ACCENT[mood(status)]
+    working = mood(status) == "busy" and status not in ("ready", "")
+    voice = status in ("listening", "thinking", "speaking")
+    img = _capsule(w, h).copy()
     d = ImageDraw.Draw(img)
     u = s  # one logical pixel
     # rim: accent, softer when idle
@@ -73,27 +79,30 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
         width=round(u * 1.2),
     )
 
-    # reticle: four arcs turning while it works, a pulsing core, four ticks
-    cx, cy, r = 24 * u, h / 2, 11 * u
-    spin = (tick * 9) % 360 if working else 0
-    for q in range(4):
-        a = spin + q * 90 + 15
-        d.arc(
-            (cx - r, cy - r, cx + r, cy + r), a, a + 60, fill=acc, width=round(u * 1.6)
+    # A split U with two counter-rotating orbital arcs and a breathing core.
+    cx, cy = 26 * u, h / 2
+    angle = (tick * 9) % 360 if working else 0
+    for radius, direction, length in ((15, 1, 98), (12, -1, 54)):
+        r = radius * u
+        box = (cx - r, cy - r, cx + r, cy + r)
+        d.ellipse(box, outline=_mix((9, 10, 14), acc, 0.2), width=round(u))
+        for side in (0, 180):
+            a = direction * angle + side + 20
+            d.arc(box, a, a + length, fill=acc, width=round(u * 1.5))
+    for side in (-1, 1):
+        d.polygon(
+            [
+                (cx + side * x * u, cy + y * u)
+                for x, y in [(7, -7), (4, -5), (4, 2), (0, 5), (0, 8), (7, 3)]
+            ],
+            fill=(251, 248, 245),
         )
-    for q in range(4):
-        ang = math.radians(q * 90 + 45)
-        x1, y1 = cx + math.cos(ang) * r * 0.55, cy + math.sin(ang) * r * 0.55
-        x2, y2 = cx + math.cos(ang) * r * 0.85, cy + math.sin(ang) * r * 0.85
-        d.line((x1, y1, x2, y2), fill=_mix(acc, (9, 10, 14), 0.35), width=round(u))
-    pulse = 0.5 + 0.5 * math.sin(tick * (0.9 if working else 0.3))
-    core = r * (0.2 + 0.08 * pulse)
-    d.ellipse((cx - core, cy - core, cx + core, cy + core), fill=acc)
-
-    # PILOT, letter-spaced
+    pulse = (math.sin(tick * math.pi / 10) + 1) / 2 if working else 0.4
+    r = u * (1.4 + pulse)
+    d.ellipse((cx - r, cy - r - u, cx + r, cy + r - u), fill=acc)
     x = 44 * u
     title = _font("bahnschrift.ttf", round(15 * s), "SemiBold Condensed")
-    for ch in "PILOT":
+    for ch in "ULTRON":
         d.text((x, cy), ch, font=title, fill=(242, 244, 248), anchor="lm")
         x += d.textlength(ch, font=title) + 2.2 * u
     x += 9 * u
@@ -109,8 +118,8 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
             (right, cy), f"{secs:4.1f}s", font=mono, fill=(139, 147, 161), anchor="rm"
         )
         right -= d.textlength(f"{secs:4.1f}s", font=mono) + 10 * u
-    if working:
-        label = "ESC×2"
+    if working and not voice:
+        label = "ESC x2"
         bw = d.textlength(label, font=small) + 10 * u
         d.rounded_rectangle(
             (right - bw, cy - 8 * u, right, cy + 8 * u),
@@ -128,8 +137,8 @@ def render(status: str, step: int, secs: float, tick: int, scale: float) -> Imag
         num = f"{step:02d}"
         d.text((x, cy), num, font=mono, fill=acc, anchor="lm")
         x += d.textlength(num, font=mono) + 8 * u
-    text = status or "ready"
-    while text and d.textlength(text, font=mono) > right - x:
+    text = (status or "ready") if voice else "Pilot · " + (status or "ready")
+    while len(text) > 1 and d.textlength(text, font=mono) > right - x:
         text = text[:-2] + "…"
     d.text((x, cy), text, font=mono, fill=(199, 206, 217), anchor="lm")
 

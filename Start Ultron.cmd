@@ -6,6 +6,7 @@ rem   Start Ultron.cmd --protect-settings encrypt an existing settings file and 
 rem   Start Ultron.cmd --codex   sign in with ChatGPT for text chat, no API key
 rem   Start Ultron.cmd --setup    change your AI, keys and extras
 rem   Start Ultron.cmd --no-start setup and checks only
+rem   Start Ultron.cmd --sandbox start an isolated Windows desktop with its own setup
 rem   Start Ultron.cmd --test-windows test native controls on a temporary window
 rem   Start Ultron.cmd --shortcut add the Desktop and Start Menu shortcuts
 rem This window says what is wrong if Ultron can't start, and stays open so you can read it.

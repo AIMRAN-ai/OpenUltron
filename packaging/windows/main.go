@@ -70,7 +70,8 @@ func setup() error {
 	if len(os.Args) == 3 && os.Args[1] == "--extract" {
 		return extract(os.Args[2])
 	}
-	if len(os.Args) != 1 {
+	guest := len(os.Args) == 2 && os.Args[1] == "--guest"
+	if len(os.Args) != 1 && !guest {
 		return fmt.Errorf("usage: OpenUltron-x64.exe [--extract NEW_FOLDER]")
 	}
 	if runtime.GOOS != "windows" {
@@ -93,6 +94,29 @@ func setup() error {
 	if err = extract(dir); err != nil {
 		return err
 	}
+	if guest {
+		if err = os.WriteFile(filepath.Join(dir, ".guest"), []byte("1"), 0600); err != nil {
+			return err
+		}
+	} else {
+		// The only host folder mapped into Windows Sandbox contains this public
+		// installer. Keep the virtual environment and settings outside the mapping.
+		src, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		installer, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		share := filepath.Join(version, "sandbox-source")
+		if err = os.Mkdir(share, 0700); err != nil {
+			return err
+		}
+		if err = os.WriteFile(filepath.Join(share, "OpenUltron.exe"), installer, 0600); err != nil {
+			return err
+		}
+	}
 	fmt.Println("Downloading Python 3.12 and desktop, browser and voice dependencies. Keep this window open.")
 	if err = run(dir, "uv.exe", "sync", "--frozen", "--managed-python", "--python", "3.12", "--no-dev", "--extra", "desktop", "--extra", "voice", "--extra", "ultron-desktop", "--extra", "browser"); err != nil {
 		return fmt.Errorf("dependency installation failed: %w", err)
@@ -107,7 +131,7 @@ func setup() error {
 func main() {
 	if err := setup(); err != nil {
 		fmt.Fprintln(os.Stderr, "OpenUltron:", err)
-		if len(os.Args) == 1 {
+		if len(os.Args) == 1 || os.Args[1] == "--guest" {
 			fmt.Println("Press Enter to close.")
 			fmt.Scanln()
 		}
