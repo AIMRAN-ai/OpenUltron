@@ -431,6 +431,10 @@ Then open **http://localhost:5173/ultron**.
 
 > Only one listener runs at a time. While the HUD's mic is on, the floating orb pauses itself so you are not answered twice. Turn the HUD mic off (or close it) and the orb resumes within ~8 seconds.
 
+## Native Windows commands
+
+On Windows, try **“snap Notepad left”**, **“list running apps”**, **“open taskbar settings”** or **“Windows status”**. These commands run locally without asking the planner. Test the controls from PowerShell in the installed app folder with `& ".\Start Ultron.cmd" --test-windows`. See the [Windows controls and test guide](docs/windows-native.md). Preview 1 predates these commands.
+
 ## Windows Pilot task controls
 
 Hover over Pilot or focus it with the keyboard to see attempted commands, model turns and the last six command types. Press **Esc twice** to stop the current task. Turning Pilot off also cancels the task. A tool already running may finish. Check what changed before retrying.
