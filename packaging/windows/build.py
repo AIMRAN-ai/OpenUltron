@@ -31,6 +31,8 @@ def build(wheel: Path, output: Path) -> None:
             "pyproject.toml",
             "uv.lock",
             "README.md",
+            "docs/workspaces.md",
+            "assets/ultron-workspaces.gif",
             "docs/windows-native.md",
             "docs/pilot-controls.md",
             "LICENSE",

@@ -4,6 +4,8 @@ Use the desktop HUD or speak one command at a time. The local command parser run
 
 | Try saying | Behavior |
 | --- | --- |
+| Open Notepad and Paint side by side | Reuse or open both apps, place them on the first app’s monitor and verify both rectangles. |
+| Arrange Notepad and Paint side by side | Require both apps to be open. If either move fails, Ultron tries to restore the previous placements of windows it can still identify. |
 | Snap Notepad left | Place the window on the left half of its current monitor. |
 | Snap File Explorer to the right | Use the right half of the work area, excluding reserved taskbar space. |
 | Center this window | Resize to roughly three quarters of the monitor's usable width and height. |
@@ -25,7 +27,7 @@ From PowerShell in the installed app folder, run
 & ".\Start Ultron.cmd" --test-windows
 ```
 
-The test creates a temporary Win32 window and checks both halves of the monitor, centering, maximize, restore and minimize. It destroys that window on exit. It may briefly take focus. It skips provider setup and does not start the assistant. A successful test prints a status summary and exits with code 0. A failure exits with code 1. Use an unlocked interactive Windows session. From a checkout with dependencies installed, run `python -m ultron.launcher --test-windows` or `python -m pytest tests/test_windows_native.py`.
+The test creates two temporary Win32 windows, checks both halves of the monitor, centering, maximize, restore and minimize, and verifies the paired layout. It destroys both windows on exit. It may briefly take focus. It skips provider setup and does not start the assistant. A successful test prints a status summary and exits with code 0. A failure exits with code 1. Use an unlocked interactive Windows session. From a checkout with dependencies installed, run `python -m ultron.launcher --test-windows` or `python -m pytest tests/test_windows_native.py`.
 
 For a manual Windows 11 check, open an empty Notepad window on a second monitor, try both sides and confirm the taskbar stays clear. Open a second Notepad window and verify the named command refuses an ambiguous match. Check taskbar settings, then turn off the windows_native tool and verify commands are declined.
 
@@ -43,4 +45,4 @@ Native actions accept only the recognized full user request. Arbitrary executabl
 
 ## Tested scope
 
-The [native smoke test](https://github.com/AIMRAN-ai/OpenUltron/actions/runs/52706795434) passed on Windows Server 2025 build 26100 with one display. This verifies the disposable window and status APIs. Consumer Windows 11, multiple physical monitors, real app windows, Settings navigation and microphone transcription need separate interactive validation.
+The [native smoke test](https://github.com/AIMRAN-ai/OpenUltron/actions/runs/52709852624) passed on Windows Server 2025 build 26100 with one display. This verifies the single and paired disposable windows and status APIs. Consumer Windows 11, multiple physical monitors, real app windows, Settings navigation and microphone transcription need separate interactive validation.

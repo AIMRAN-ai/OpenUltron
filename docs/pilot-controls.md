@@ -19,10 +19,12 @@ If a newly opened app cannot be found after repeated checks, Pilot stops without
 
 ## Stay in control
 
+Press **F8** to pause before moving the mouse to the task panel. **One step** permits a single Pilot command and pauses again if the task is still running. **Change goal** discards queued commands and resumes with a fresh observation. Waiting for a visible control also counts as a command. Pausing consumes the original time budget.
+
 Press Escape twice within one second or turn Pilot off. Switching it back on does not resume the interrupted task. Cancellation cannot reverse a purchase, a sent message or any other completed action. Keep confirmation prompts enabled and handle private fields manually.
 
 The progress feed keeps only the last six command kinds in memory, plus counts and status. It resets at the next task. It does not add a persistent transcript, screenshots, typed text, control labels or URLs to this history. The planner still receives task context and screen controls. Existing activity logs, providers and operating system permissions remain separate. Keep secrets out of chat and stop Pilot before entering sensitive information.
 
 ## Design references
 
-NVIDIA NOCA's [task limits and audit guide](https://github.com/NVIDIA/NOCA/blob/main/agent/docs/guides/budgets-and-audit.md) and [Windows UI Automation provider](https://github.com/NVIDIA/NOCA/blob/main/controllers/computer_controller/docs/windows-uia-semantic-provider.md) informed these controls. OpenUltron implements them locally with no new service, GPU requirement or NOCA code dependency. Pilot still operates in the user's desktop session. It does not provide OpenShell or VM isolation.
+NVIDIA NOCA's [task limits and audit guide](https://github.com/NVIDIA/NOCA/blob/main/agent/docs/guides/budgets-and-audit.md) and [Windows UI Automation provider](https://github.com/NVIDIA/NOCA/blob/main/controllers/computer_controller/docs/windows-uia-semantic-provider.md) informed these controls. OpenUltron implements them locally with no new service, GPU requirement or NOCA code dependency. Pilot operates in its current desktop session. To work inside a fresh guest, [launch Windows Sandbox](workspaces.md#use-a-disposable-desktop) and run Pilot there.

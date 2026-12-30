@@ -6,7 +6,11 @@
 
 ### One free, open-source assistant for Windows and Android. Ask it anything out loud, or switch on **Pilot** and it uses the mouse or the touchscreen for you.
 
-**Windows x64 Preview 1** · [Download from this fork](https://github.com/AIMRAN-ai/OpenUltron/releases/tag/windows-x64-preview.1) · [Verify and install](packaging/windows/README.md)
+**[Windows Workspaces preview guide](docs/workspaces.md)** · Guide me · Pause and redirect Pilot · Windows Sandbox · Model selection
+
+<img src="assets/ultron-workspaces.gif" alt="Ultron activity indicator showing voice, Pilot, pause and completion" width="540">
+
+**Earlier Windows x64 Preview 1** · [Download from this fork](https://github.com/AIMRAN-ai/OpenUltron/releases/tag/windows-x64-preview.1) · [Verify and install](packaging/windows/README.md)
 
 Self-signed test build. Windows may show an unknown publisher. Internet required for setup.
 
@@ -68,7 +72,10 @@ uses a new ephemeral, read-only CLI session and displays the completed
 answer at once. It does not sync ChatGPT history or give Codex Ultron's
 desktop tools. Vision and other integrations keep their own settings.
 If Codex fails, Ultron can try the configured local Ollama model.
-When Codex is selected, Pilot uses the local Ollama model for desktop actions.
+The shortcut keeps Pilot on Ollama. For model selection and optional
+Codex planning, use `--setup`, choose **ChatGPT via Codex CLI**, and type
+`?` at the model prompt. Enabling planning sends your task, visible UI
+text and action history to Codex. [Model options and privacy](docs/workspaces.md#choose-a-model).
 Run `python scripts/benchmark_desktop.py` with Ultron closed in the desktop
 environment to measure local HTTP overhead and window discovery.
 
@@ -433,9 +440,11 @@ Then open **http://localhost:5173/ultron**.
 
 ## Native Windows commands
 
-On Windows, try **“snap Notepad left”**, **“list running apps”**, **“open taskbar settings”** or **“Windows status”**. These commands run locally without asking the planner. Test the controls from PowerShell in the installed app folder with `& ".\Start Ultron.cmd" --test-windows`. See the [Windows controls and test guide](docs/windows-native.md). Preview 1 predates these commands.
+On Windows, try **“open Notepad and Paint side by side”**, **“snap Notepad left”**, **“list running apps”**, **“open taskbar settings”** or **“Windows status”**. These commands run locally without asking the planner. Test the controls from PowerShell in the installed app folder with `& ".\Start Ultron.cmd" --test-windows`. See the [Windows controls and test guide](docs/windows-native.md). Preview 1 predates these commands.
 
 ## Windows Pilot task controls
+
+With Pilot on, start with **“Guide me”** for a read-only walkthrough. During a task, press **F8** to pause. The desktop panel lets you resume, take one step, change the goal or stop. For a disposable desktop on supported Windows editions, use **New Windows Sandbox…** in the tray after installing the Workspaces build. [Setup and limitations](docs/workspaces.md).
 
 Hover over Pilot or focus it with the keyboard to see attempted commands, model turns and the last six command types. Press **Esc twice** to stop the current task. Turning Pilot off also cancels the task. A tool already running may finish. Check what changed before retrying.
 

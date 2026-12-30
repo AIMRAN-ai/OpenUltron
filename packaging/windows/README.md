@@ -1,5 +1,7 @@
 # OpenUltron Windows x64 Preview 1
 
+For the newer Workspaces test build, see the [Workspaces guide](../../docs/workspaces.md). The hashes and signer below apply only to Preview 1.
+
 [Download the prerelease](https://github.com/AIMRAN-ai/OpenUltron/releases/tag/windows-x64-preview.1) from AIMRAN-ai/OpenUltron. This is an independent fork. The executable is a per-user installer for 64-bit Intel and AMD PCs running Windows 10 or 11. It needs internet access and several GB of free space. Use a normal user account. Native ARM64 and 32-bit builds are not included.
 
 ## Changes and limitations
