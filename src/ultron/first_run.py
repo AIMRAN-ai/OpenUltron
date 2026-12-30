@@ -15,6 +15,7 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import re
 import shutil
 import warnings
 from collections.abc import Callable
@@ -71,7 +72,18 @@ CHOICES: tuple[Choice, ...] = (
     Choice("Another OpenAI-compatible service (Groq, Mistral, LM Studio...)", "custom"),
     Choice("OmniRoute: a local router across free models", omniroute=True),
     Choice("Local only: Ollama on this PC, no cloud"),
-    Choice("ChatGPT via Codex CLI (text chat, no API key)", "codex"),
+    Choice("ChatGPT via Codex CLI (chat, optional Pilot planning)", "codex"),
+    Choice("Groq (open models, quotas apply)", "groq", "https://console.groq.com/keys"),
+    Choice(
+        "Together AI (metered open models)",
+        "together",
+        "https://api.together.xyz/settings/api-keys",
+    ),
+    Choice(
+        "Hugging Face Inference Providers",
+        "huggingface",
+        "https://huggingface.co/settings/tokens",
+    ),
 )
 
 # What the file holds, in order: (key, question, secret). The provider block is
@@ -401,8 +413,76 @@ def _ask_key(
             return key
 
 
+def _catalog(base: str, key: str) -> list[str]:
+    """Return only model IDs. No redirects, test generations or saved responses."""
+    if not base:
+        return []
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        response = httpx.get(
+            base.rstrip("/") + "/models",
+            headers=headers,
+            timeout=8,
+            follow_redirects=False,
+        )
+        response.raise_for_status()
+        rows = response.json()["data"]
+        return sorted(
+            {
+                row["id"]
+                for row in rows
+                if isinstance(row, dict)
+                and isinstance(row.get("id"), str)
+                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,180}", row["id"])
+            }
+        )
+    except (httpx.HTTPError, TypeError, ValueError, KeyError):
+        return []
+
+
+def _model_choice(
+    ask: Ask,
+    say: Say,
+    label: str,
+    current: str,
+    catalog: Callable[[], list[str]],
+    *,
+    codex: bool = False,
+) -> str:
+    from ultron import codex_cli
+
+    ids: list[str] = []
+    while True:
+        value = _value(
+            ask, ask, label + " (? to list, ?word to filter)", current, False
+        )
+        if value.startswith("?"):
+            ids = catalog()
+            query = value[1:].strip().casefold()
+            ids = [mid for mid in ids if query in mid.casefold()][:40]
+            if not ids:
+                say("No matching IDs. Type an ID or keep the default.")
+            for i, mid in enumerate(ids, 1):
+                say(f"  {i}. {mid}")
+            if ids:
+                say("Enter a number or ID. Availability, tool support and fees vary.")
+            continue
+        if ids and value.isdecimal() and len(value) < 4 and 1 <= int(value) <= len(ids):
+            return ids[int(value) - 1]
+        if value.lower() in ("ok", "okay", "y", "yes"):
+            return ""
+        if codex and value and not codex_cli.valid_model(value):
+            say("Enter a valid Codex model ID.")
+            continue
+        return value
+
+
 def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
-    choice = _pick(ask, say, v.get("ULTRON_PROVIDER", ""))
+    old_provider = v.get("ULTRON_PROVIDER", "")
+    choice = _pick(ask, say, old_provider)
+    if choice.provider != old_provider:
+        v["ULTRON_BRAIN_MODEL"] = ""
+        v.pop("ULTRON_CODEX_PILOT", None)
     if not choice.provider:  # OmniRoute or local only: no provider settings
         for k in PROVIDER_KEYS:
             v[k] = ""
@@ -421,6 +501,19 @@ def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
             say(str(exc))
             raise Skip from exc
         v.update(ULTRON_PROVIDER="codex", ULTRON_API_BASE="", ULTRON_BRAIN_MODEL="")
+        v["ULTRON_CODEX_MODEL"] = _model_choice(
+            ask,
+            say,
+            "Codex model (empty for CLI default)",
+            v.get("ULTRON_CODEX_MODEL", ""),
+            codex_cli.models,
+            codex=True,
+        )
+        say("Pilot sends your task, visible window text and past actions to Codex.")
+        say("Ultron can act on commands. Leave off to keep Pilot on Ollama.")
+        v["ULTRON_CODEX_PILOT"] = (
+            "1" if _yes(ask, "Allow Codex to plan Pilot actions?", False) else "0"
+        )
         return choice
     base, key_name, default_model = providers()[choice.provider]
     v["ULTRON_PROVIDER"] = choice.provider
@@ -450,8 +543,9 @@ def _ai(ask: Ask, secret: Ask, say: Say, v: dict[str, str]) -> Choice:
     current = v.get("ULTRON_BRAIN_MODEL", "")
     if current == default_model or current.lower() in replies:
         current = ""
-    model = _value(ask, secret, model_q, current, hidden=False)
-    v["ULTRON_BRAIN_MODEL"] = "" if model.lower() in replies else model
+    v["ULTRON_BRAIN_MODEL"] = _model_choice(
+        ask, say, model_q, current, lambda: _catalog(base, v[key_name])
+    )
     return choice
 
 

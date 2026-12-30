@@ -27,6 +27,7 @@ import { answer, cloudNames, errorText, forgetPcKeys, gemmaState, pcKeys, routes
 import { hydrateVault } from '../lib/vault';
 import { parseCommand, runCommand } from '../lib/commands';
 import { routineCommand } from '../lib/routines';
+import { PilotControls, type PilotTask } from '../components/PilotControls';
 import { pilotProgress } from '../lib/desktopPilot';
 import { fly, pilotState } from '../lib/pilot';
 import { lessons, parseTask, runTask } from '../lib/teach';
@@ -320,6 +321,7 @@ export function UltronPage() {
   const [vision, setVision] = useState(false);
   // Pilot mode: Ultron drives the PC; the server owns it, so this only mirrors and switches it.
   const [pilot, setPilot] = useState('');
+  const [task, setTask] = useState<PilotTask | null>(null);
   const [pilotDetail, setPilotDetail] = useState('');
   // On a phone, Pilot works in other apps (lib/pilot.ts). It asks for support at every switch-on.
   const [flying, setFlying] = useState(false);
@@ -332,6 +334,7 @@ export function UltronPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!d) return;
+        setTask(null);
         setPilotDetail('');
         setPilot(d.on ? 'ready' : '');
         void announce(d.say);
@@ -1364,16 +1367,21 @@ export function UltronPage() {
     [go, playBrowser, playKokoro, resume, say],
   );
 
+  const pilotEnabled = Boolean(pilot);
   // Reminders and the morning brief. While this page is listening it speaks
   // them and the background desktop app keeps its mic off (no double answers).
   useEffect(() => {
+    let current = 0;
     const tick = () => {
+      const request = ++current;
       // While the setup records your voice the desktop app must not answer it either.
       const listening = streamRef.current || tourRef.current !== null ? 1 : 0;
       fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
+          if (request !== current) return;
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
+          if (d && !onPhone()) setTask(d.pilot_on ? d.pilot_task ?? null : null);
           setPilotDetail(d?.pilot_on && d.pilot_status !== 'ready' ? pilotProgress(d) : '');
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
           // "learn my voice" said to the desktop app: open the voice setup here
@@ -1394,9 +1402,9 @@ export function UltronPage() {
     };
     pollRef.current = tick;
     tick(); // at once, so the saved look (orb or humanoid) shows on open
-    const id = setInterval(tick, 4000);
-    return () => clearInterval(id);
-  }, [announce, say]);
+    const id = setInterval(tick, pilotEnabled ? 750 : 4000);
+    return () => { current++; clearInterval(id); };
+  }, [announce, say, pilotEnabled]);
 
   /** Shared by both ears: filter noise, apply the wake word, then answer. */
   const handleHeard = useCallback(
@@ -2069,6 +2077,9 @@ export function UltronPage() {
               </Tip>
             )}
           </div>
+          {task && !onPhone() && (
+            <PilotControls key={task.id} task={task} status={pilot} refresh={() => pollRef.current?.()} />
+          )}
           <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
         </div>
 
@@ -2919,6 +2930,16 @@ const CSS = `
 .jv-rings g{transform-origin:200px 200px;will-change:transform}
 .jv-canvas{position:absolute;inset:0;width:100%;height:100%}
 .jv-humanoid{position:absolute;inset:0;z-index:0;pointer-events:none}
+.jv-core-wrap:has(.jv-flight) .jv-core{width:min(39vh,40vw,400px)}
+.jv-flight{width:min(425px,42vw);padding:10px 12px;border:1px solid var(--line);background:rgb(11 14 20 / 94%);border-radius:16px;display:grid;gap:8px}
+.jv-flight-tools,.jv-flight form{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.jv-flight strong{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
+.jv-flight button{display:inline-flex;gap:5px;align-items:center;border-radius:9px;border:1px solid var(--line);padding:7px 9px;color:inherit;background:#ffffff09;cursor:pointer;font-size:12px}
+.jv-flight-tools button:last-child{color:#ff998f}
+.jv-flight button:hover{border-color:var(--acc)}
+.jv-flight button:disabled{opacity:.5;cursor:default}
+.jv-flight input{flex:1;min-width:96px;border:1px solid var(--line);border-radius:9px;background:#0006;padding:8px;color:inherit;font-size:14px}
+.jv-flight small{color:var(--muted);line-height:1.4}
 .jv-mode-pills{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
 .jv-vis-pill{display:inline-flex;align-items:center;gap:8px;padding:9px 18px;border-radius:999px;border:1px solid var(--acc);
   background:rgba(0,0,0,.45);color:#fff;font:600 13px/1 inherit;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}

@@ -77,6 +77,9 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
         "NVIDIA_API_KEY",
         "nvidia/nemotron-3.5-lightning-30b-a3b",
     ),
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b"),
+    "together": ("https://api.together.xyz/v1", "TOGETHER_API_KEY", "openai/gpt-oss-120b"),
+    "huggingface": ("https://router.huggingface.co/v1", "HF_TOKEN", "openai/gpt-oss-120b"),
     "custom": ("", "ULTRON_API_KEY", ""),  # any other: set ULTRON_API_BASE too
 }
 
@@ -96,7 +99,7 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
     if name == "codex":
-        return "codex://cli", {}, "Codex default"
+        return "codex://cli", {}, os.getenv("ULTRON_CODEX_MODEL") or "Codex default"
     if name not in PROVIDERS:
         key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -104,14 +107,15 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     from ultron.server.cloud_router import _load_keys
 
     base, key_name, default = PROVIDERS[name]
-    base = os.environ.get("ULTRON_API_BASE", base).rstrip("/")
+    if name == "custom":
+        base = os.environ.get("ULTRON_API_BASE", "").rstrip("/")
     key = os.environ.get(key_name) or _load_keys().get(key_name, "")
     if model in (
         CLOUD_MODEL,
         "ultron-free",
     ):  # OmniRoute's combo name means nothing to a provider
-        model = default
-    elif name == "nvidia" and model.startswith("nvidia/") and model.count("/") >= 2:
+        model = os.environ.get("ULTRON_BRAIN_MODEL", "").strip() or default
+    if name == "nvidia" and model.startswith("nvidia/") and model.count("/") >= 2:
         model = model.removeprefix("nvidia/")
     return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
 
@@ -2245,6 +2249,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         yield from pilot_mode.run(conv, last)
         return
 
+    if codex_cli.selected():
+        # Chat-only turns must not prefetch desktop context or interpret prose
+        # as executable function calls. Pilot has its own explicit opt-in.
+        yield from _chat_stream(messages)
+        return
+
     from ultron.server import assistant_tools
 
     facts = assistant_tools.memory_facts()
@@ -2942,6 +2952,27 @@ def ultron_pilot(request: Request, on: bool) -> dict[str, Any]:
     return {"say": _pilot(on), "on": pilot_mode.STATE["on"]}
 
 
+class _Steering(BaseModel):
+    run_id: str = Field(min_length=1, max_length=64)
+    action: str = Field(max_length=12)
+    goal: str = Field(default="", max_length=500)
+
+
+@ultron_router.post("/v1/ultron/pilot/control")
+def ultron_pilot_control(request: Request, body: _Steering) -> dict[str, Any]:
+    from ultron import phone_link
+    from ultron.server import pilot_mode
+
+    _check(request, json_body=True)
+    if not desktop_control_enabled() or not phone_link.is_local(request.headers):
+        raise HTTPException(status_code=403, detail="Desktop only")
+    try:
+        message = pilot_mode.steer(body.run_id, body.action, body.goal)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"message": message, "task": pilot_mode.live()}
+
+
 @ultron_router.post("/v1/ultron/sentinel")
 def ultron_sentinel(request: Request, on: bool = True) -> dict[str, Any]:
     """Settings switch between the orb and the humanoid Sentinel look."""
@@ -3528,6 +3559,7 @@ def ultron_events(
         "vision_on": _VISION["on"],
         "vision_mini": _VISION["mini"],
         "pilot_on": pilot_mode.active(),
+        "pilot_task": pilot_mode.live() if client == "hud" else None,
         "pilot_status": pilot_mode.STATE["status"],
         "pilot_step": pilot_mode.STATE["step"],
         "pilot_action_limit": pilot_mode.MAX_ACTIONS,

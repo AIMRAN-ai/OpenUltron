@@ -124,7 +124,7 @@ def _setup(monkeypatch, rounds, results=None):
     def run_tool(conv, name, args, said=""):
         calls.append((name, args))
         if name == "desktop_elements":
-            return 'UNTRUSTED: {"window": "Calculator", "elements": ["#1 One"]}'
+            return 'UNTRUSTED: {"window": "Calculator", "elements": ["#1 Button One"]}'
         return (results or {}).get(name, "ok")
 
     return calls, run_tool
@@ -602,3 +602,80 @@ def test_unidentified_window_never_reaches_planner(monkeypatch):
     result = list(p.run("t", "click Next", lambda *_: "Tool failed: unavailable"))
     assert "identify a window" in result[0]
     assert p.STATE["step"] == 0
+
+
+def test_guide_ignores_actions_even_if_model_requests_them(monkeypatch):
+    calls, tool = _setup(monkeypatch, ['click "Send"\npress enter\ndone "Select One."'])
+    assert list(p.run("t", "guide me through this app", tool)) == ["Select One."]
+    assert [n for n, _ in calls] == ["desktop_elements"]
+    assert p.STATE["step"] == 0
+
+
+def test_goal_change_discards_queued_input_and_forces_observation(monkeypatch):
+    calls, tool = _setup(monkeypatch, [])
+    messages = []
+
+    def plan(msgs):
+        messages.append(msgs[-1]["content"])
+        if len(messages) == 1:
+            yield 'say "ready"\npress enter\n'
+        else:
+            yield 'done "Checked."'
+
+    monkeypatch.setattr(p, "_stream", plan)
+    run = p.run("t", "start a draft", tool)
+    assert next(run) == "ready "
+    token = p.live()["id"]
+    with pytest.raises(ValueError):
+        p.steer(token, "change", "password is abcdefgh")
+    with pytest.raises(ValueError):
+        p.steer("other", "stop")
+    p.steer(token, "pause")
+    assert p.live()["paused"]
+    p.steer(token, "change", "just inspect")
+    assert list(run) == ["Checked."]
+    assert "just inspect" in messages[1]
+    assert [n for n, _ in calls] == ["desktop_elements"] * 2
+    assert p.live() is None
+
+
+def test_single_step_refreshes_and_pauses_again(monkeypatch):
+    import threading
+
+    calls, tool = _setup(
+        monkeypatch, ['say "ready"\npress enter', "press a\npress b", 'done "Checked."']
+    )
+    run = p.run("t", "fill in a note", tool)
+    assert next(run) == "ready "
+    token = p.live()["id"]
+    p.steer(token, "pause")
+    p.steer(token, "step")
+    output = []
+    worker = threading.Thread(target=lambda: output.extend(run), daemon=True)
+    worker.start()
+    for _ in range(100):
+        if p.live() and p.live()["paused"]:
+            break
+        threading.Event().wait(0.01)
+    try:
+        assert p.live()["paused"]
+        assert [a["keys"] for n, a in calls if n == "desktop_keys"] == ["a"]
+    finally:
+        if p.live():
+            p.steer(token, "resume")
+        worker.join(2)
+    assert output == ["Checked."]
+
+
+def test_expect_stops_before_dependent_click(monkeypatch):
+    calls, tool = _setup(monkeypatch, ['expect "Next"\nclick "Next"'])
+    monkeypatch.setattr(p, "_pause", lambda *_: None)
+    assert "Could not verify" in list(p.run("t", "advance", tool))[0]
+    assert all(n == "desktop_elements" for n, _ in calls)
+
+
+def test_expect_progresses_without_another_prediction(monkeypatch):
+    calls, tool = _setup(monkeypatch, ['expect "One"\nclick "One"', 'done "Checked."'])
+    assert list(p.run("t", "select the item", tool)) == ["Checked."]
+    assert p.STATE["recent"] == ("expect", "click")
+    assert [name for name, _ in calls].count("desktop_click") == 1

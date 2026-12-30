@@ -1,5 +1,5 @@
 // Only display counts and known command kinds. Never echo command arguments.
-const verbs = new Set(['open', 'click', 'point', 'type', 'press', 'scroll', 'wait']);
+const verbs = new Set(['open', 'click', 'point', 'type', 'press', 'scroll', 'expect', 'wait']);
 
 type Progress = {
   pilot_step?: number;
