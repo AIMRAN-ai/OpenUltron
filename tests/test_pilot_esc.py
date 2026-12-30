@@ -71,7 +71,12 @@ class _Keyboard:
     def __init__(self) -> None:
         self.sent = 0
 
-    def __getattr__(self, _name):  # SendInput, keybd_event, mouse_event, ...
+    def SendInput(self, count, _events, _size):
+        # Win32 returns the number of events accepted, zero on failure.
+        self.sent += count
+        return count
+
+    def __getattr__(self, _name):  # keybd_event, mouse_event, ...
         def send(*_a):
             self.sent += 1
 
@@ -219,3 +224,19 @@ def test_guide_draws_only_on_a_unique_unchanged_control(monkeypatch):
     fresh[:] = [control]
     dc.highlight("Calculator", "One")
     assert dc.CURSOR["target"] == (46, 38, 74, 62)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop module")
+def test_rejected_keyboard_input_stops_typing(monkeypatch):
+    from ultron.server import desktop_control as dc
+
+    attempts = []
+
+    def reject(count, *_args):
+        attempts.append(count)
+        return 0
+
+    monkeypatch.setattr(dc, "_user32", NS(SendInput=reject))
+    with pytest.raises(RuntimeError, match="Windows rejected keyboard input"):
+        dc.type_text("hello")
+    assert attempts == [1]
